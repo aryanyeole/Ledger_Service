@@ -1,0 +1,32 @@
+﻿{
+    "mode":  "A",
+    "run":  1,
+    "valid":  false,
+    "invalid_because":  [
+                            "judged reads did not complete",
+                            "API invalidations failed with Redis up (13.0)"
+                        ],
+    "passed":  true,
+    "failed_because":  [
+
+                       ],
+    "outage":  null,
+    "stale_hit":  0,
+    "stale_miss":  0,
+    "stale_bypass":  0,
+    "judged_reads":  2633,
+    "worker_started":  {
+                           "consumer_group":  "bench-settlement-worker",
+                           "fault_point":  null,
+                           "processor_outage":  false,
+                           "reconcile_interval_ms":  null,
+                           "balance_invalidation":  "on",
+                           "reconcile_lease":  "off",
+                           "reconcile_lock_ttl_ms":  null,
+                           "correlation_id":  null,
+                           "event":  "worker_started",
+                           "service":  "settlement-worker",
+                           "level":  "info",
+                           "timestamp":  "2026-11-23T05:12:20.252638Z"
+                       }
+}

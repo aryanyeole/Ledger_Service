@@ -1,0 +1,59 @@
+﻿{
+    "mode":  "A",
+    "run":  1,
+    "valid":  true,
+    "invalid_because":  [
+
+                        ],
+    "passed":  true,
+    "failed_because":  [
+
+                       ],
+    "outage":  null,
+    "stale_hit":  0,
+    "stale_miss":  0,
+    "stale_bypass":  0,
+    "judged_reads":  2018,
+    "invalidations":  {
+                          "worker":  {
+                                         "sent":  2136.0,
+                                         "failed":  0,
+                                         "failed_ratio":  "0.0000"
+                                     },
+                          "api":  {
+                                      "sent":  3869.0,
+                                      "failed":  0.0,
+                                      "failed_ratio":  "0.0000"
+                                  },
+                          "judged_on":  "the whole run"
+                      },
+    "connections":  {
+                        "new_connections":  9,
+                        "no_response":  0,
+                        "http_req_connecting_max_ms":  7.0,
+                        "request_failed":  {
+
+                                           }
+                    },
+    "warm_up":  {
+                    "account_id":  3,
+                    "x_cache":  "miss",
+                    "reads":  5,
+                    "ms":  3202
+                },
+    "recovery":  null,
+    "worker_started":  {
+                           "consumer_group":  "bench-settlement-worker",
+                           "fault_point":  null,
+                           "processor_outage":  false,
+                           "reconcile_interval_ms":  null,
+                           "balance_invalidation":  "on",
+                           "reconcile_lease":  "off",
+                           "reconcile_lock_ttl_ms":  null,
+                           "correlation_id":  null,
+                           "event":  "worker_started",
+                           "service":  "settlement-worker",
+                           "level":  "info",
+                           "timestamp":  "2026-12-05T19:37:14.362019Z"
+                       }
+}
