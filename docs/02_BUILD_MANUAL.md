@@ -181,7 +181,7 @@ Commit `docs/PROGRESS.md` to the repo, then **replace** `PROGRESS.md` in project
 
 Jobs on every push/PR, both on the pinned `ubuntu-24.04` image (D-070; upgrades are explicit PRs):
 1. `ledger-api`: `./mvnw verify` (Testcontainers; Docker is available on the runner).
-2. `settlement-worker`: builds the ledger-api jar first (`./mvnw -B -q -DskipTests package` in `services/ledger-api`; the worker's tests take their schema from it in migrate-only mode, D-083, D-089), then `pip install -e ".[dev]" -c constraints.txt` + `pytest` with `CRASH_ITERATIONS=5`, `NEGATIVE_CONTROL_ITERATIONS=3` and `LOCK_ORDER_ROUNDS=1`; the reconciliation proofs use their defaults (`RECONCILE_RUNS=20`, `NAIVE_RECON_RUNS=50`). Job timeout 15 minutes (D-134).
+2. `settlement-worker`: builds the ledger-api jar first (`./mvnw -B -q -DskipTests package` in `services/ledger-api`; the worker's tests take their schema from it in migrate-only mode, D-083, D-089), then `pip install -e ".[dev]" -c constraints.txt` + `pytest` with `CRASH_ITERATIONS=5`, `NEGATIVE_CONTROL_ITERATIONS=3` and `LOCK_ORDER_ROUNDS=1`; the reconciliation proofs use their defaults (`RECONCILE_RUNS=20`, `NAIVE_RECON_RUNS=50`). Job timeout 20 minutes (D-155).
 3. `dashboard` (from M7): `npm ci && npm run build` (typecheck included).
 
 By M3, CI must run `ConcurrentIdempotentTransferTest` and `test_crash_recovery.py`. Badge goes in the README from day 1.
