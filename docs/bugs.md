@@ -33,6 +33,7 @@
 | BUG-014 | 2026-11-16 15:33 | M5 | ConcurrentIdempotentPaymentTest misses its D-106 server-overlap floor on CI | P2 proof evidence, D-067/D-106 (component: ledger-api tests) | fixed | d71035f (PR #70) |
 | BUG-015 | 2026-11-16 17:44 | M5 | CheckThenInsertIdempotencyTest's BUG-013 regression test counted one server arrival, not two, on main | P2 proof evidence, D-133 (component: ledger-api tests, `ServerArrivals`) | fixed | 5038914 (PR #71) |
 | BUG-016 | 2026-11-16 19:05 | M5 | RedisClientSmokeTest's context fails to start: the test Redis's empty check times out connecting | none (component: ledger-api tests, `RedisTestcontainersConfiguration`) | open | — |
+| BUG-017 | 2026-11-22 22:15 | M5 | The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup | none (component: cache benchmark runner, `scripts/bench-cache.ps1`) | open | — |
 
 ---
 
@@ -955,3 +956,44 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Summary (one sentence):** the test Redis's empty check borrowed the gateway's 100 ms production timeout for its first handshake and failed the context when that handshake was slow; harness connections now use a patient 5 s URI with retries, and gateway-based tests warm the gateway first.
 - **Notes:**
   - **Diagnosis:** "Connection initialization timed out" means TCP had connected; Lettuce starts that timer only once the channel is active. A `localhost` → `::1` failure would show as connection refused, not this, and the reproduction gives the same signature on the connected path, so the probe keeps `getHost()` and doesn't switch to 127.0.0.1.
+
+---
+
+### BUG-017 — The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup
+
+- **Found:** 2026-11-22 22:15 · M5 · T15, first benchmark set · harness on `main` since PR #85 (run at `948b156`); entry opened 2026-12-04 19:11 on branch `m5/bug-017-bench-validity`
+- **Status:** open
+- **Component:** cache benchmark runner (`scripts/bench-cache.ps1`, the "judge validity" step)
+- **Property / invariant touched:** none. No production code is involved. The D-146 run-validity evidence is: the rule discarded a run for the phenomenon the benchmark measures, which biases the set that survives.
+- **Symptom:** run A-1 of T15's first set was marked invalid for 13 failed API invalidations with Redis up. Console line:
+  ```
+  [bench] mode A run 1: valid=False passed=True judged reads did not complete; API invalidations failed with Redis up (13.0)
+  ```
+  - `docs/load-tests/raw/m5/A-1/counters.json` delta: API invalidations sent 3331, failed 13; worker invalidations sent 1920, failed 0.
+  - **Timing (`api.log`, America/Phoenix):**
+    - 22:12:34.087: `WARN … RedisGateway : Redis CONNECT failed (RedisConnectionException); reads, populates and the lease bypass Redis for 1000 ms`. This was the API's first Redis connection, made lazily by the first request.
+    - 22:12:34.209 to 22:12:35.039: thirteen `WARN … BalanceCacheInvalidator : Balance cache invalidation failed; affected balances may be stale for up to the value TTL`.
+    - 22:12:35: k6's `BENCH setup seed=42 vus=8 …` line.
+    - 22:12:38.439: one `Redis EVAL failed (RedisCommandTimeoutException)`. No API warning after that.
+  - So every failure happened during setup's deposits, and the runner's "before" snapshot (taken before k6 starts) counted them as the run's.
+  - A-1's other reason, "judged reads did not complete", is the connection stall in Notes, not this defect.
+- **How detected:** T15's first set, run by the user on 2026-11-22 22:12–22:55 with `.\scripts\bench-cache.ps1 -Modes A,B,C-stopped,C-paused -Runs 3 -DurationSeconds 180 -Vus 8 -OutageStartSeconds 60 -OutageSeconds 30`. A-1's `validity.json` was written at 22:15:37; the console line is above. Diagnosed from the raw outputs in `docs/load-tests/raw/m5/` before this entry was opened.
+- **Reproduction:** apply the runner's validity rule to A-1's recorded `counters.json` (the regression test below).
+- **Time to diagnose:** the root cause was confirmed from the raw outputs before this entry was opened.
+- **Root cause:** the mode-A branch of the validity step (`scripts/bench-cache.ps1` lines 426–430 on `main`) made any API or worker invalidation failure with Redis up invalidate the run.
+  - It was written to catch misconfiguration: T14 smoke 4, where every worker invalidation failed because `localhost` resolved to `::1`.
+  - But it also fires on partial failures, which are the phenomenon (D-135's load sensitivity).
+  - And it fires on failures made during k6 setup: the "before" snapshot is taken before k6 starts, and the API opens its Redis connection lazily on first use.
+  - So its verdict depended on whether one first connection happened to be slow, not on whether the mode ran as configured.
+- **Why it wasn't caught earlier:** the T14 smoke runs (30 s, 2 VUs) had no partial failures with Redis up, so the rule was only ever exercised on the all-fail case it was written for.
+- **Fix:** to follow.
+- **Regression test:** to follow.
+- **Decision Log impact:** D-146 amended (the validity rule, outage-segment snapshots, the gateway warm-up, the bench-time keep-alive flag).
+- **Summary (one sentence):** written once fixed.
+- **Notes:**
+  - **Context: the connection stall (an environment property, not a code defect; no entry of its own).** Every failed request in T15's first set was the same error:
+    - **Scale:** 161 of 1,551,804 requests across all 12 runs failed with `dial: i/o timeout`, in bursts of 3–8 within 1–3 s, two or three bursts per run, in every mode. k6 gives up on a connection after 30 s, and the longest iteration is about 30.1 s in every run. In 10 runs, connections that did succeed took 11–19 s (the largest `http_req_connecting` value); a normal connect takes 14–28 ms.
+    - **Not the API:** it logged nothing at those times, and connections that were already open never failed.
+    - **Exposure:** Tomcat closes a keep-alive connection after 100 requests by default (nothing in `application.yml` overrides it). At about 700 requests/s that's roughly 1,100–1,500 new k6 connections per run, each crossing Docker Desktop's `host.docker.internal` forwarding. About 1% of them stalled.
+    - **Effect:** five runs were invalid through `judged_incomplete`: A-1, A-3, B-1, B-2 and C-stopped-1. The seven valid runs had the same bursts; none happened to hit an owned (judged) read.
+    - **Mitigation, in the same PR:** bench runs pass `server.tomcat.max-keep-alive-requests=-1`. The incomplete-judged-read rule is unchanged.
