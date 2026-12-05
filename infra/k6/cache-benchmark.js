@@ -10,6 +10,12 @@
 //
 // Thresholds: stale_miss and stale_bypass count == 0 in every mode (both read the DB). Mode B's positive
 // control (stale_hit > 0) is asserted by the runner, so the modes stay one script.
+//
+// Report-only thresholds (count>=0, which always passes; in the export "false" means not failed): judged reads and
+// stale reads are tagged with x_cache and the account's role (customer / merchant), but --summary-export writes a
+// tagged sub-metric only when a threshold references it (BUG-018). These keep the parts of the judged-only hit rate
+// and the stale-hit role split (design doc §8.4, §8.7) in the evidence file; Get-JudgedBreakdown in
+// scripts/bench-validity.ps1 reads them. k6 matches a sub-metric by tag subset, so {x_cache:hit} counts every role.
 
 import http from "k6/http";
 import { Counter, Trend } from "k6/metrics";
@@ -45,6 +51,13 @@ export const options = {
   thresholds: {
     stale_miss: ["count==0"],
     stale_bypass: ["count==0"],
+    "judged_reads{x_cache:hit}": ["count>=0"],
+    "judged_reads{x_cache:miss}": ["count>=0"],
+    "judged_reads{x_cache:bypass}": ["count>=0"],
+    "judged_reads{role:customer}": ["count>=0"],
+    "judged_reads{role:merchant}": ["count>=0"],
+    "stale_hit{role:customer}": ["count>=0"],
+    "stale_hit{role:merchant}": ["count>=0"],
   },
 };
 
@@ -199,7 +212,8 @@ function authorize() {
   }
 }
 
-function read(account, judged) {
+// role is the owned account's role ("customer" / "merchant"); foreign reads aren't judged and pass none.
+function read(account, judged, role) {
   const res = track(http.get(`${BASE_URL}/v1/accounts/${account}/balance`, headers(false)));
   const xCache = res.headers["X-Cache"] || "none";
   reads.add(1, { x_cache: xCache, judged: String(judged) });
@@ -210,25 +224,24 @@ function read(account, judged) {
     judgedIncomplete.add(1, { status: String(res.status) });
     return;
   }
-  judgedReads.add(1, { x_cache: xCache });
+  judgedReads.add(1, { x_cache: xCache, role });
   if (isStale(res.json("balance"), state.ledger.expectedOf(account))) {
     const counter = xCache === "hit" ? staleHit : xCache === "miss" ? staleMiss : staleBypass;
-    counter.add(1, { x_cache: xCache });
+    counter.add(1, { x_cache: xCache, role });
   }
 }
 
 function ownedRead() {
   const accounts = [...state.mine.customers, state.mine.merchant];
   const account = pick(state.rng, accounts);
-  const judged = account === state.mine.merchant
-    ? state.ledger.judgeMerchant(account)
-    : state.ledger.judgeCustomer(account);
-  read(account, judged);
+  const merchant = account === state.mine.merchant;
+  const judged = merchant ? state.ledger.judgeMerchant(account) : state.ledger.judgeCustomer(account);
+  read(account, judged, merchant ? "merchant" : "customer");
 }
 
 function foreignRead() {
   if (state.foreign.length > 0) {
-    read(pick(state.rng, state.foreign), false);
+    read(pick(state.rng, state.foreign), false, null);
   }
 }
 
@@ -239,6 +252,7 @@ export default function (data) {
     staleMiss.add(0);
     staleBypass.add(0);
     staleHit.add(0);
+    judgedReads.add(0);
     noResponse.add(0);
   }
   pollPending();

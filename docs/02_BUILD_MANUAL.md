@@ -255,6 +255,8 @@ Get-Content infra\k6\transfers.js -Raw | docker run --rm -i -e BASE_URL=http://h
 docker run --rm -v "${PWD}\infra\k6:/scripts:ro" grafana/k6:2.3.0 run /scripts/lib/judge.test.js
 # The runner's invalidation validity rule, against fixtures (BUG-017):
 powershell -NoProfile -File scripts\tests\bench-validity.test.ps1
+# The k6 export keeps the judged-only hit rate's parts and stale hits by role (BUG-018; stub run, needs Docker):
+powershell -NoProfile -File scripts\tests\bench-summary.test.ps1
 
 # psql as the superuser, inside the container (it trusts local connections; no password in shell history)
 docker compose exec postgres psql -U ledger -d ledger

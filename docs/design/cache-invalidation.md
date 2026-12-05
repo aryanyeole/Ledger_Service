@@ -664,6 +664,9 @@ Three harness details keep these checks honest (BUG-017):
   commit-to-invalidation windows;
 - stale misses and stale bypass reads;
 - read:write ratio, accounts per VU, VUs, duration, request rate;
+- the judged-only hit rate and the role split come from `validity.json`'s `judged` (judged reads by `X-Cache` and by
+  role, stale hits by role). k6 exports those tagged sub-metrics only because `infra/k6/cache-benchmark.js` declares
+  them as report-only thresholds (BUG-018). T15's runs predate that, so they have neither;
 - `k6 version`, hardware per D-024 (CPU model, logical CPUs, RAM, OS, Docker Desktop resources), commit SHA;
 - latencies, labelled as test-load data, not M8's figures.
 
