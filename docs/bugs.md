@@ -34,7 +34,7 @@
 | BUG-015 | 2026-11-16 17:44 | M5 | CheckThenInsertIdempotencyTest's BUG-013 regression test counted one server arrival, not two, on main | P2 proof evidence, D-133 (component: ledger-api tests, `ServerArrivals`) | fixed | 5038914 (PR #71) |
 | BUG-016 | 2026-11-16 19:05 | M5 | RedisClientSmokeTest's context fails to start: the test Redis's empty check times out connecting | none (component: ledger-api tests, `RedisTestcontainersConfiguration`) | fixed | 3c3ea3a (PR #72) |
 | BUG-017 | 2026-11-22 22:15 | M5 | The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup | none (component: cache benchmark runner, `scripts/bench-cache.ps1`) | fixed | ec2d53f (PR #87) |
-| BUG-018 | 2026-12-05 13:30 | M5 | The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role | none (component: cache benchmark, `infra/k6/cache-benchmark.js`) | fixed | PR #89 (SHA to follow) |
+| BUG-018 | 2026-12-05 13:30 | M5 | The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role | none (component: cache benchmark, `infra/k6/cache-benchmark.js`) | fixed | 3bac53f (PR #89) |
 
 ---
 
@@ -1037,7 +1037,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - But `--summary-export` writes a tagged sub-metric only when a threshold references it, and the script declares thresholds only on `stale_miss` and `stale_bypass`. So the breakdown never reaches the evidence files.
   - For the role split there is no tag at all: `read()` knows whether the account is the VU's merchant, but the stale counters aren't tagged with it.
 - **Why it wasn't caught earlier:** neither the T14 smoke runs nor the self-test computed the report's metrics from the evidence files. Each checked the stale counters and validity, whose totals are untagged. Nothing checked the harness against §8.7's list.
-- **Fix:** harness only (`infra/k6/`, `scripts/`). On `m5/bug-018-judged-hit-rate-by-role` · PR #89; squash SHA to follow after merge.
+- **Fix:** harness only (`infra/k6/`, `scripts/`). Commit `ff093e6` on `m5/bug-018-judged-hit-rate-by-role` · PR #89, squash-merged to `main` as `3bac53f`.
   - **`infra/k6/cache-benchmark.js`:** judged reads and the three stale counters are tagged with `role` (`customer` / `merchant`, the owned account's role) as well as `x_cache`. Seven report-only thresholds (`count>=0`, always passing) reference the sub-metrics `judged_reads{x_cache:hit|miss|bypass}`, `judged_reads{role:customer|merchant}` and `stale_hit{role:customer|merchant}`, so `--summary-export` writes them. `judged_reads` is registered with a zero sample, like the stale counters.
   - **Checked in k6 2.3.0 before relying on it** (a scratch script): a thresholded sub-metric is exported even with no samples, as long as its parent metric is declared; a sub-metric matches by tag subset, so `{x_cache:hit}` counts samples that also carry `role`; a threshold on an undeclared metric aborts the run (exit 104). In the export, a threshold's `false` means it didn't fail.
   - **`scripts/bench-validity.ps1`:** `Get-JudgedBreakdown` reads the export: judged reads by `X-Cache` (with `other` = the remainder), the judged-only hit rate (hits / judged reads, 4 dp, HALF_EVEN), and judged reads and stale hits by role. It reports `recorded = false` and the missing names for an export without them (T15's).
