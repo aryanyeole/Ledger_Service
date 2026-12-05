@@ -146,7 +146,7 @@
 | In-flight tripwire floor | 11 of 20 (CI min 19 over 14 observations) | D-134 |
 | Settlement under ESCROW contention (test-load, not M8) | ~22–25/s idle vs 3–7/s at ~30 authorizes/s, one worker | PR #61 |
 | Balance cache: invalidate-on-commit vs TTL-only (test-load) | A (TTL 60 s): 0 stale of 6,014 judged reads, hit rate 56.9–57.8%; B (TTL 1 s): 1,562 stale of 6,538, 67.9–69.7%; freshness ≈ 11 points at reads : writes ≈ 3 : 1 | `m5-cache-benchmark.md` (T15) |
-| Redis down (test-load) | Whole-run HTTP p50/p95 within A's range; settles 3.8–3.9/s stopped, 6.1–6.4/s paused vs 12.5–14.3 authorizes/s (outage segments); 0 stale reads; recovery 1.0–1.3 s | `m5-cache-benchmark.md` §4.7 |
+| Redis down (test-load) | Whole-run HTTP p95 within A's range in both modes and p50 within it when paused; stopped p50 up to 0.06 ms above A's highest (5.93 vs 5.87 ms). No added latency visible at whole-run granularity; outage-window latency wasn't recorded. Settles 3.8–3.9/s stopped, 6.1–6.4/s paused vs 12.5–14.3 authorizes/s (outage segments); 0 stale reads; recovery 1.0–1.3 s | `m5-cache-benchmark.md` §4.7 |
 | Serial worker vs authorizes, Redis up (test-load) | 11.03–13.63 settles/s vs 11.95–14.47 authorizes/s (A and B runs); backlog 97–182 after 180 s | ″ |
 | Reconnect after a 20 s Redis outage | 1,023 ms with the 1 s cap vs 13,964 ms with Lettuce's default delay | `RedisOutageTest` (D-153) |
 | Fast path: rounds with all 100 wave-2 requests from Redis | 20/20 idle, 14/20 and 15/20 loaded (local); report-only on CI | `IdempotencyFastPathTest` (D-150) |

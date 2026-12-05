@@ -315,7 +315,7 @@ On this machine, at this load (8 VUs, balance reads : writes ≈ 3 : 1, 32 accou
    - 0 stale reads of any kind, and every request answered;
    - both services' invalidations clean again within 1.0–1.3 s of Redis returning;
    - during the outage, 97.7%–98.7% of balance reads went to the DB (whole-run hit rate 46.1%–48.3%);
-   - whole-run HTTP p50/p95 stayed within mode A's range (C 5.42–5.93 / 13.14–15.32 ms vs A 5.23–5.87 / 12.61–18.99 ms). Outage-window request latency alone isn't recorded (§4.3).
+   - whole-run HTTP p95 within A's range in both modes and p50 within it when paused; stopped p50 up to 0.06 ms above A's highest (5.93 vs 5.87 ms). No added latency visible at whole-run granularity; outage-window latency wasn't recorded (§4.3).
 3. **The outage's visible cost was settlement throughput (§4.7).**
    - The worker processes one record at a time and waited out every failing invalidation: about 210 ms each when stopped, about 110 ms when paused. Those waits filled 61%–69% of the outage.
    - Its throughput fell to 3.8–3.9 payments/s (stopped) and 6.1–6.4/s (paused), against 12.5–14.3 authorizes/s, so a backlog of 205–346 payments built in about 32 s.
