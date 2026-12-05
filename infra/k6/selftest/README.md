@@ -16,5 +16,18 @@ docker run --rm -v "${PWD}\infra\k6:/scripts:ro" -e API_KEY=stub-key -e BASE_URL
 taskkill /F /T /PID $stub.Id
 ```
 
+The summary export's breakdown (BUG-018): judged reads by `X-Cache` (the judged-only hit rate's parts) and judged reads
+and stale hits by account role, read with `Get-JudgedBreakdown` as the runner does. The regression test starts the stub
+in stale mode itself (port 18082), runs k6 with `--summary-export` and checks that the parts are there and add up:
+
+```powershell
+powershell -NoProfile -File scripts\tests\bench-summary.test.ps1
+```
+
+The stub advances its stale counter (every 7th balance read) and its `X-Cache` cycle in lockstep, so stale reads come
+in the order hit, miss, bypass, and which role a stale hit lands on depends on how the VUs' reads interleave. A short
+run can show no merchant stale hits (one SEED=42 run gave 0, another 4). The test checks that the parts add up, not a
+role's count.
+
 A judged read that gets no response (k6 status 0, e.g. `dial: i/o timeout` against this single-process stub) counts as
 `judged_incomplete`; against the real stack that makes a run invalid (§8.5), and it is rerun.

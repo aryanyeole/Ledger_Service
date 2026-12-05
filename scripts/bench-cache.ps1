@@ -26,6 +26,7 @@ Compose runs postgres, kafka and redis only. Per mode and run, in this order:
      invalidation in B; partial failures are reported as count and ratio, never invalidating (BUG-017). k6's
      thresholds fail it on any stale miss or stale bypass (both read the DB); mode B must show stale_hit > 0
      (positive control). New connections, no-response requests and k6's failed requests are reported, not judged;
+     so are the judged-only hit rate (judged reads by X-Cache) and stale hits by account role (BUG-018);
   9. cleanup, whatever happened: stop the worker and the jar (process trees), then restore Redis only if this run
      stopped or paused it, each step with its own error handling; then assert no bench-launched process is alive.
 Raw outputs go to <OutputDir>/<mode>-<run>/ (default docs/load-tests/raw/m5). Only the small evidence files there are
@@ -522,10 +523,13 @@ foreach ($mode in $Modes) {
             if ($k6Exit -eq 99) { $failed += "k6 thresholds failed (stale_miss or stale_bypass > 0)" }
             elseif ($k6Exit -ne 0) { $reasons += "k6 exited $k6Exit (not a threshold: see k6.txt)" }
             if ($isB -and (Get-K6Count $summary "stale_hit") -le 0) { $failed += "mode B positive control: stale_hit = 0" }
+            # Report-only (BUG-018): the judged-only hit rate and stale hits by role, from the export's tagged sub-metrics.
+            $judged = Get-JudgedBreakdown $summary
             $validity = [ordered]@{ mode = $mode; run = $run; valid = ($reasons.Count -eq 0); invalid_because = $reasons;
                 passed = ($failed.Count -eq 0); failed_because = $failed; outage = $outage;
                 stale_hit = (Get-K6Count $summary "stale_hit"); stale_miss = (Get-K6Count $summary "stale_miss");
                 stale_bypass = (Get-K6Count $summary "stale_bypass"); judged_reads = (Get-K6Count $summary "judged_reads");
+                judged = $judged;
                 invalidations = $invalidations; connections = $connections; warm_up = $warmUp; recovery = $recovery;
                 worker_started = $started }
             $validity | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 (Join-Path $raw "validity.json")
@@ -535,6 +539,11 @@ foreach ($mode in $Modes) {
             Log ("mode $mode run ${run}: valid=" + $validity.valid + " passed=" + $validity.passed + " " + (($reasons + $failed) -join "; "))
             Log ("  invalidations ($($invalidations.judged_on)): worker $($invalidations.worker.sent)/$($invalidations.worker.failed) failed_ratio=$($invalidations.worker.failed_ratio); " +
                 "API $($invalidations.api.sent)/$($invalidations.api.failed) failed_ratio=$($invalidations.api.failed_ratio)")
+            if ($judged.recorded) {
+                Log ("  judged reads: $($judged.judged_reads) hit/miss/bypass/other=$($judged.by_x_cache.hit)/$($judged.by_x_cache.miss)/$($judged.by_x_cache.bypass)/$($judged.by_x_cache.other) " +
+                    "hit_rate=$($judged.hit_rate); stale_hit customer/merchant=$($judged.by_role.customer.stale_hit)/$($judged.by_role.merchant.stale_hit)")
+            }
+            else { Log ("  judged reads: breakdown not in the k6 export (missing " + ($judged.missing -join ", ") + ")") }
             Log ("  connections: new=$($connections.new_connections) no_response=$($connections.no_response) connecting_max_ms=$($connections.http_req_connecting_max_ms) " +
                 "failed=[" + (($connections.request_failed.Keys | ForEach-Object { "$($connections.request_failed[$_])x $_" }) -join "; ") + "]")
             if (-not $validity.valid -or -not $validity.passed) { $failures += "$mode-$run" }
