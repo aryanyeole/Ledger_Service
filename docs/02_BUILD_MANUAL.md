@@ -235,11 +235,13 @@ cd services\settlement-worker; .\.venv\Scripts\Activate.ps1; pytest -k crash
 Get-Content infra\k6\transfers.js -Raw | docker run --rm -i -e BASE_URL=http://host.docker.internal:8080 grafana/k6:2.3.0 run -
 
 # Cache benchmark (M5, D-146, docs/design/cache-invalidation.md §8). Compose runs postgres, kafka and redis only; the
-# script starts the jar, waits for its health and the relay's topics, commits the worker group at the topic's end,
-# starts the worker, applies the mode guard, waits for lag 0, runs k6, then stops both services (process trees) and
-# restores Redis if the run took it down. Raw outputs go to <-OutputDir>/<mode>-<run>/ (default
-# docs/load-tests/raw/m5): k6 summary and stdout, service logs, counters before/after, Redis INFO, env.json with
-# hardware, validity.json. Only the small evidence files are committed (k6-summary.json, counters.json, env.json,
+# script starts the jar (bench-time flags, including server.tomcat.max-keep-alive-requests=-1 so each k6 VU keeps one
+# connection), waits for its health, warms its Redis gateway, waits for the relay's topics, commits the worker group at
+# the topic's end, starts the worker, applies the mode guard, waits for lag 0, runs k6, then stops both services
+# (process trees) and restores Redis if the run took it down. Raw outputs go to <-OutputDir>/<mode>-<run>/ (default
+# docs/load-tests/raw/m5): k6 summary and stdout, service logs, counters (before/after; C modes also at outage start
+# and after recovery), Redis INFO, env.json with hardware and the bench flags, validity.json (with invalidation
+# failures as count and ratio, and new connections / failed requests). Only the small evidence files are committed (k6-summary.json, counters.json, env.json,
 # validity.json, redis-info-*.txt); .gitignore keeps the logs, stderr and k6's stdout out permanently.
 # DB credentials come from the environment if LEDGER_API_APP_PASSWORD, LEDGER_API_OWNER_PASSWORD and
 # SETTLEMENT_WORKER_PASSWORD are all set, else from .env; never printed. Exits 1 if any run is invalid or fails.
@@ -251,6 +253,8 @@ Get-Content infra\k6\transfers.js -Raw | docker run --rm -i -e BASE_URL=http://h
 .\scripts\bench-cache.ps1 -Modes A -Runs 1 -DurationSeconds 30 -Vus 2 -OutputDir "$env:TEMP\ledger-bench-smoke"
 # The stale judge's unit test, in the same image:
 docker run --rm -v "${PWD}\infra\k6:/scripts:ro" grafana/k6:2.3.0 run /scripts/lib/judge.test.js
+# The runner's invalidation validity rule, against fixtures (BUG-017):
+powershell -NoProfile -File scripts\tests\bench-validity.test.ps1
 
 # psql as the superuser, inside the container (it trusts local connections; no password in shell history)
 docker compose exec postgres psql -U ledger -d ledger

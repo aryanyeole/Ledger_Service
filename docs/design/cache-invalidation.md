@@ -629,6 +629,25 @@ Hit rate depends on the read:write mix, so it is always reported with it.
 A run counts only if every judged read completed, and Redis `INFO` `evicted_keys` is unchanged across the run (an
 evicted token reopens the populate race, so a run with evictions isn't measuring the design).
 
+It also counts only if the mode ran as configured:
+- **Modes A and C:** both services sent invalidations. In A that's over the whole run; in C it's outside the outage
+  window, i.e. the segment before the outage plus the one after recovery. A service that attempted none, or whose every
+  attempt failed, is misconfiguration (T14 smoke 4: `localhost` → `::1`), so the run is invalid. Partial failures are
+  the phenomenon under load (D-135): they're reported per run as a count and a ratio and never invalidate a run
+  (BUG-017).
+- **Mode B:** nothing was invalidated at all.
+
+Three harness details keep these checks honest (BUG-017):
+- **Gateway warm-up:** the API opens its Redis connection lazily, so before the first counter snapshot the runner
+  reads PLATFORM_FEES's balance until `X-Cache` is `hit` or `miss`, bounded. Setup traffic then isn't measured against
+  a first connect.
+- **Outage segments:** C modes also snapshot the counters at outage start and once that probe answers from Redis
+  again after the outage.
+- **Connection reuse:** bench runs pass `server.tomcat.max-keep-alive-requests=-1`, so each k6 VU keeps one
+  connection. Each new connection crosses Docker Desktop's `host.docker.internal` forwarding, which stalled about 1%
+  of them in T15's first set. New connections, no-response requests and k6's failed requests are reported per run,
+  not judged.
+
 ### 8.6 Assertions
 
 - Stale misses and stale bypasses = 0 in every mode: both read the DB, so either is a defect (D-016). They are k6

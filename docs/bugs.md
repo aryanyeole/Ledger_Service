@@ -978,7 +978,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - So every failure happened during setup's deposits, and the runner's "before" snapshot (taken before k6 starts) counted them as the run's.
   - A-1's other reason, "judged reads did not complete", is the connection stall in Notes, not this defect.
 - **How detected:** T15's first set, run by the user on 2026-11-22 22:12–22:55 with `.\scripts\bench-cache.ps1 -Modes A,B,C-stopped,C-paused -Runs 3 -DurationSeconds 180 -Vus 8 -OutageStartSeconds 60 -OutageSeconds 30`. A-1's `validity.json` was written at 22:15:37; the console line is above. Diagnosed from the raw outputs in `docs/load-tests/raw/m5/` before this entry was opened.
-- **Reproduction:** apply the runner's validity rule to A-1's recorded `counters.json` (the regression test below).
+- **Reproduction:** apply the runner's validity rule to A-1's recorded `counters.json` (copied to `scripts/tests/fixtures/bug-017-A-1-counters.json`): `powershell -NoProfile -File scripts\tests\bench-validity.test.ps1`.
 - **Time to diagnose:** the root cause was confirmed from the raw outputs before this entry was opened.
 - **Root cause:** the mode-A branch of the validity step (`scripts/bench-cache.ps1` lines 426–430 on `main`) made any API or worker invalidation failure with Redis up invalidate the run.
   - It was written to catch misconfiguration: T14 smoke 4, where every worker invalidation failed because `localhost` resolved to `::1`.
@@ -986,8 +986,22 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - And it fires on failures made during k6 setup: the "before" snapshot is taken before k6 starts, and the API opens its Redis connection lazily on first use.
   - So its verdict depended on whether one first connection happened to be slow, not on whether the mode ran as configured.
 - **Why it wasn't caught earlier:** the T14 smoke runs (30 s, 2 VUs) had no partial failures with Redis up, so the rule was only ever exercised on the all-fail case it was written for.
-- **Fix:** to follow.
-- **Regression test:** to follow.
+- **Fix:** harness only (`scripts/`, `infra/k6/`), on `m5/bug-017-bench-validity` (squash SHA to follow after merge).
+  - **The rule** moves to `scripts/bench-validity.ps1` (`Get-InvalidationVerdict`, dot-sourced by the runner).
+    - In A, and in C outside the outage, a run is invalid only if a service sent no invalidations: it attempted none, or every attempt failed.
+    - Partial failures are reported per run in `validity.json` (`invalidations`: sent, failed, `failed_ratio`).
+    - B is unchanged.
+  - **Gateway warm-up:** before the first counter snapshot, the runner reads PLATFORM_FEES's balance until `X-Cache` is `hit` or `miss`, bounded at 20 s. This removes the mechanism behind A-1's 13: the lazy first connect made inside setup.
+  - **Outage segments:** C modes snapshot the counters at outage start and after recovery (the same probe answering from Redis again); `counters.json` carries `segments` (pre, outage, post) and `outside_outage`.
+  - **Connection reuse (for the Notes' stall):** `server.tomcat.max-keep-alive-requests=-1` as a bench-time flag, recorded in `env.json`. The k6 script counts `new_connections` and `no_response`, and the runner groups k6's failed requests by endpoint and error. All report-only.
+- **Regression test:** `scripts/tests/bench-validity.test.ps1` (10 checks; the BUG-017 checks use A-1's recorded counters).
+  - **Red before:** the old rule, moved unchanged into `Get-InvalidationVerdict`, gives the same verdict as the console line:
+    ```
+    FAIL BUG-017 A-1: partial API failures leave the run valid : reasons=[API invalidations failed with Redis up (13.0)] report=
+    FAIL A: the API attempted none -> invalid : reasons=[] report=
+    7 failed
+    ```
+  - **Green after:** `PASS BUG-017 A-1: partial API failures leave the run valid`, `PASS BUG-017 A-1: API failures reported as count and ratio` (sent 3331, failed 13, `failed_ratio` 0.0039), `all passed`.
 - **Decision Log impact:** D-146 amended (the validity rule, outage-segment snapshots, the gateway warm-up, the bench-time keep-alive flag).
 - **Summary (one sentence):** written once fixed.
 - **Notes:**
