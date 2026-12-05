@@ -57,6 +57,20 @@ const judgedIncomplete = new Counter("judged_incomplete");
 const writes = new Counter("writes");
 const settleWait = new Trend("settle_wait_ms", true);
 const releaseWait = new Trend("release_wait_ms", true);
+// Report-only (BUG-017 Notes): every new TCP connection crosses Docker Desktop's host.docker.internal forwarding, which
+// stalled ~1% of them in T15's first set. With the bench's keep-alive flag a VU should open one and keep it.
+const newConnections = new Counter("new_connections");
+const noResponse = new Counter("no_response");
+
+function track(res) {
+  if (res.timings.connecting > 0) {
+    newConnections.add(1);
+  }
+  if (res.status === 0) {
+    noResponse.add(1);
+  }
+  return res;
+}
 
 // A unique Idempotency-Key per write. __ITER doesn't exist in setup(), so a per-VU counter instead (__VU is 0 there).
 let keyCounter = 0;
@@ -71,7 +85,7 @@ function headers(keyed) {
 }
 
 function post(path, body, keyed) {
-  return http.post(`${BASE_URL}${path}`, JSON.stringify(body), headers(keyed));
+  return track(http.post(`${BASE_URL}${path}`, JSON.stringify(body), headers(keyed)));
 }
 
 function mulberry32(seed) {
@@ -145,7 +159,7 @@ function pollPending() {
     if (polled++ >= POLL_LIMIT) {
       break;
     }
-    const res = http.get(`${BASE_URL}/v1/payments/${paymentId}`, headers(false));
+    const res = track(http.get(`${BASE_URL}/v1/payments/${paymentId}`, headers(false)));
     if (res.status !== 200) {
       continue;
     }
@@ -186,7 +200,7 @@ function authorize() {
 }
 
 function read(account, judged) {
-  const res = http.get(`${BASE_URL}/v1/accounts/${account}/balance`, headers(false));
+  const res = track(http.get(`${BASE_URL}/v1/accounts/${account}/balance`, headers(false)));
   const xCache = res.headers["X-Cache"] || "none";
   reads.add(1, { x_cache: xCache, judged: String(judged) });
   if (!judged) {
@@ -225,6 +239,7 @@ export default function (data) {
     staleMiss.add(0);
     staleBypass.add(0);
     staleHit.add(0);
+    noResponse.add(0);
   }
   pollPending();
   const total = WEIGHTS.deposit + WEIGHTS.authorize + WEIGHTS.ownedRead + WEIGHTS.foreignRead;

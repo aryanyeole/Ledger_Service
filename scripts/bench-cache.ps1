@@ -10,6 +10,8 @@ Compose runs postgres, kafka and redis only. Per mode and run, in this order:
        B          balance ttl 1 s, ledger.cache.balance.invalidation=false and WORKER_BALANCE_INVALIDATION=0
        C-stopped  as A, Redis stopped (docker compose stop redis) for -OutageSeconds from -OutageStartSeconds
        C-paused   as A, Redis paused (docker compose pause redis) for the same window
+     every mode also passes server.tomcat.max-keep-alive-requests=-1, so each k6 VU keeps one connection (BUG-017);
+     then warm the API's Redis gateway: read PLATFORM_FEES's balance until X-Cache is hit or miss, bounded (BUG-017);
   3. wait until the relay has created ledger.payments.v1 and the DLQ topic;
   4. with the worker not running, commit the bench-settlement-worker group at ledger.payments.v1's current end on
      every partition (the D-123 pattern), so the group always exists and each run sees only its own events;
@@ -17,9 +19,13 @@ Compose runs postgres, kafka and redis only. Per mode and run, in this order:
      is OFF" WARNING iff the mode is B, and worker_started.balance_invalidation is "off" for B, "on" otherwise;
   6. wait until the group's lag is 0 (a check: the reset made it so);
   7. record hardware and versions (D-024), Redis evicted_keys and both services' cache counters, run k6
-     (grafana/k6:2.3.0, through host.docker.internal), and record them again;
-  8. judge validity: an evicted_keys delta or any judged_incomplete makes the run INVALID (§8.5); k6's thresholds fail
-     it on any stale miss or stale bypass (both read the DB); mode B must show stale_hit > 0 (positive control);
+     (grafana/k6:2.3.0, through host.docker.internal), and record them again; C modes also record them at outage
+     start and once the API's gateway answers from Redis again after the outage (pre / outage / post segments);
+  8. judge validity: an evicted_keys delta or any judged_incomplete makes the run INVALID (§8.5); so does a service
+     that sent no invalidations (none attempted, or every one failed) in A, or in C outside the outage, and any
+     invalidation in B; partial failures are reported as count and ratio, never invalidating (BUG-017). k6's
+     thresholds fail it on any stale miss or stale bypass (both read the DB); mode B must show stale_hit > 0
+     (positive control). New connections, no-response requests and k6's failed requests are reported, not judged;
   9. cleanup, whatever happened: stop the worker and the jar (process trees), then restore Redis only if this run
      stopped or paused it, each step with its own error handling; then assert no bench-launched process is alive.
 Raw outputs go to <OutputDir>/<mode>-<run>/ (default docs/load-tests/raw/m5). Only the small evidence files there are
@@ -53,6 +59,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "bench-validity.ps1")
 $Root = Split-Path -Parent $PSScriptRoot
 $K6Image = "grafana/k6:2.3.0"
 $WorkerGroup = "bench-settlement-worker"
@@ -195,6 +202,62 @@ function Get-Counters([string] $key) {
     return [ordered]@{ api = $api; worker = $worker }
 }
 
+function Get-Delta($from, $to) {
+    $d = [ordered]@{}
+    foreach ($side in "api", "worker") { foreach ($k in $to[$side].Keys) { $d["$side.$k"] = $to[$side][$k] - $from[$side][$k] } }
+    return $d
+}
+
+function Add-Delta($x, $y) {
+    $d = [ordered]@{}
+    foreach ($k in $x.Keys) { $d[$k] = $x[$k] + $y[$k] }
+    return $d
+}
+
+# BUG-017: the API opens its Redis connection lazily, and a slow first connect bypasses Redis for 1 s (D-153), failing
+# the invalidations made in that window. So before a counter snapshot the runner reads a balance until the gateway
+# answers from Redis (X-Cache hit or miss, not bypass), bounded. The account is PLATFORM_FEES (seeded by V4), which k6
+# never reads.
+function Find-WarmAccount([string] $key) {
+    foreach ($id in 1..10) {
+        try { if ((Invoke-Api "/v1/accounts/$id" $key).type -eq "PLATFORM_FEES") { return $id } } catch { }
+    }
+    throw "no PLATFORM_FEES account among ids 1-10 (V4 seeds it)"
+}
+
+function Wait-GatewayWarm([string] $key, [long] $accountId, [int] $timeoutSeconds = 20) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $attempts = 0
+    $last = "(no response)"
+    while ($clock.Elapsed.TotalSeconds -lt $timeoutSeconds) {
+        $attempts++
+        try {
+            $r = Invoke-WebRequest -Uri ("http://127.0.0.1:" + $ApiPort + "/v1/accounts/$accountId/balance") -Headers @{ "X-Api-Key" = $key } -UseBasicParsing -TimeoutSec 5
+            $last = [string] $r.Headers["X-Cache"]
+            if ($last -eq "hit" -or $last -eq "miss") {
+                return [ordered]@{ account_id = $accountId; x_cache = $last; reads = $attempts; ms = [long] $clock.ElapsedMilliseconds }
+            }
+        }
+        catch { $last = $_.Exception.Message }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "the API's Redis gateway didn't answer from Redis within $timeoutSeconds s ($attempts reads; last X-Cache: $last)"
+}
+
+# k6's "Request Failed" warnings, grouped by method, endpoint and error (report-only, BUG-017 Notes).
+function Get-RequestFailures([string] $k6Err) {
+    $map = [ordered]@{}
+    Get-Content $k6Err -ErrorAction SilentlyContinue | Where-Object { $_ -match 'msg="Request Failed"' } | ForEach-Object {
+        $label = $_
+        if ($_ -match 'error="(\w+) \\"https?://[^/]+(/v1/[a-z]+)(/[^/\\]+)?(/balance)?\\": ([^"]*)"') {
+            $path = $Matches[2] + $(if ($Matches[4]) { "/{id}/balance" } elseif ($Matches[3]) { "/{id}" } else { "" })
+            $label = "$($Matches[1]) ${path}: $($Matches[5])"
+        }
+        $map[$label] = 1 + [int] $map[$label]
+    }
+    return $map
+}
+
 function Get-EvictedKeys {
     $info = (Compose "redis INFO stats" @("exec", "-T", "redis", "redis-cli", "INFO", "stats")).Output
     $line = $info | Where-Object { $_ -like "evicted_keys:*" } | Select-Object -First 1
@@ -327,7 +390,7 @@ foreach ($mode in $Modes) {
         $apiKey = New-ApiKey
         $apiLog = Join-Path $raw "api.log"
         $workerLog = Join-Path $raw "worker.jsonl"
-        $api = $null; $worker = $null; $k6 = $null
+        $api = $null; $worker = $null; $k6 = $null; $warmUp = $null; $benchFlags = @()
         $redisDown = $null   # "stop" or "pause" while this run has Redis down
         $k6Name = "ledger-bench-k6-$mode-$run".ToLower()
         $step = "start"
@@ -336,16 +399,23 @@ foreach ($mode in $Modes) {
             Compose $step @("exec", "-T", "redis", "redis-cli", "FLUSHALL") | Out-Null
 
             $step = "start ledger-api"
+            # Bench-time settings (recorded in env.json). max-keep-alive-requests=-1: Tomcat otherwise closes a connection
+            # after 100 requests, and each k6 reconnect crosses Docker Desktop's forwarding, which stalled ~1% of new
+            # connections in T15's first set (BUG-017 Notes); production keeps Tomcat's default.
+            $benchFlags = @("management.endpoints.web.exposure.include=health,metrics", "server.tomcat.max-keep-alive-requests=-1")
+            if ($isB) { $benchFlags += @("ledger.cache.balance.ttl=1s", "ledger.cache.balance.invalidation=false") }
             $apiArgs = @("-jar", "`"$Jar`"", "--server.address=127.0.0.1", "--server.port=$ApiPort",
-                "--ledger.api-keys.$($apiKey.Hash)=bench", "--management.endpoints.web.exposure.include=health,metrics",
-                "--ledger.redis.url=$RedisUrl", "--spring.datasource.url=jdbc:postgresql://${PostgresHost}:5433/ledger",
-                "--ledger.outbox.relay.bootstrap-servers=$KafkaBootstrap")
-            if ($isB) { $apiArgs += @("--ledger.cache.balance.ttl=1s", "--ledger.cache.balance.invalidation=false") }
+                "--ledger.api-keys.$($apiKey.Hash)=bench", "--ledger.redis.url=$RedisUrl",
+                "--spring.datasource.url=jdbc:postgresql://${PostgresHost}:5433/ledger",
+                "--ledger.outbox.relay.bootstrap-servers=$KafkaBootstrap") + @($benchFlags | ForEach-Object { "--$_" })
             $saved = Set-ProcessEnv @{ LEDGER_API_APP_PASSWORD = $credentials["LEDGER_API_APP_PASSWORD"]; LEDGER_API_OWNER_PASSWORD = $credentials["LEDGER_API_OWNER_PASSWORD"] }
             try { $api = Start-Bench "java" $apiArgs $apiLog (Join-Path $raw "api.err") $null } finally { Set-ProcessEnv $saved | Out-Null }
 
             $step = "wait for ledger-api health (Flyway migrated)"
             Wait-Health $apiKey.Key $api $apiLog
+            $step = "warm the API's Redis gateway"
+            $warmAccount = Find-WarmAccount $apiKey.Key
+            $warmUp = Wait-GatewayWarm $apiKey.Key $warmAccount
             $step = "wait for the relay's topics"
             Wait-Topics
             $step = "reset the worker group to the topic's end"
@@ -386,9 +456,12 @@ foreach ($mode in $Modes) {
                 "/scripts/cache-benchmark.js")
             $k6 = Start-Bench "docker" $k6Args (Join-Path $raw "k6.txt") (Join-Path $raw "k6.err") $null
             $outage = $null
+            $atOutage = $null; $recovered = $null; $recovery = $null
             if ($mode -like "C-*") {
                 Start-Sleep -Seconds $OutageStartSeconds
                 $verb = $(if ($mode -eq "C-stopped") { "stop" } else { "pause" })
+                $step = "record at outage start"
+                $atOutage = Get-Counters $apiKey.Key
                 $step = "$verb Redis"
                 $outage = [ordered]@{ action = $verb; at = (Get-Date).ToUniversalTime().ToString("o") }
                 Compose $step @($verb, "redis") | Out-Null
@@ -399,6 +472,12 @@ foreach ($mode in $Modes) {
                 Compose $step @($back, "redis") | Out-Null
                 $redisDown = $null
                 $outage["back_at"] = (Get-Date).ToUniversalTime().ToString("o")
+                # Recovery = the API's gateway answers from Redis again; its probe reads land in the outage segment.
+                $step = "wait for the API's Redis gateway to recover"
+                $recovery = Wait-GatewayWarm $apiKey.Key $warmAccount
+                $outage["recovered_at"] = (Get-Date).ToUniversalTime().ToString("o")
+                $step = "record after recovery"
+                $recovered = Get-Counters $apiKey.Key
             }
             $step = "wait for k6"
             $k6.WaitForExit()
@@ -411,27 +490,32 @@ foreach ($mode in $Modes) {
             $summaryPath = Join-Path $raw "k6-summary.json"
             if (-not (Test-Path $summaryPath)) { throw "k6 exited $k6Exit with no summary; see k6.txt and k6.err" }
             $summary = Get-Content $summaryPath -Raw | ConvertFrom-Json
-            $delta = [ordered]@{}
-            foreach ($side in "api", "worker") { foreach ($k in $after[$side].Keys) { $delta["$side.$k"] = $after[$side][$k] - $before[$side][$k] } }
-            [ordered]@{ before = $before; after = $after; delta = $delta } | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 (Join-Path $raw "counters.json")
+            $delta = Get-Delta $before $after
+            $counters = [ordered]@{ before = $before; after = $after; delta = $delta }
+            $judgedOn = $delta
+            if ($atOutage) {
+                $segments = [ordered]@{ pre = (Get-Delta $before $atOutage); outage = (Get-Delta $atOutage $recovered); post = (Get-Delta $recovered $after) }
+                $judgedOn = Add-Delta $segments.pre $segments.post
+                $counters = [ordered]@{ before = $before; outage_start = $atOutage; recovered = $recovered; after = $after; delta = $delta;
+                    segments = $segments; outside_outage = $judgedOn }
+            }
+            $counters | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 (Join-Path $raw "counters.json")
 
             $step = "judge validity"
             $reasons = @()
             if ($evictedAfter -ne $evictedBefore) { $reasons += "evicted_keys changed ($evictedBefore -> $evictedAfter)" }
             if ((Get-K6Count $summary "judged_incomplete") -gt 0) { $reasons += "judged reads did not complete" }
             if ((Get-K6Count $summary "judged_reads") -le 0) { $reasons += "no judged reads (the workload never ran)" }
-            # The mode really ran as configured: both services' invalidation counters over the run.
-            $wSent = $delta["worker.settlement_balance_invalidations_total.sent"]; $wFailed = $delta["worker.settlement_balance_invalidations_total.failed"]
-            $aSent = $delta["api.ledger.balance.cache.invalidation.sent"]; $aFailed = $delta["api.ledger.balance.cache.invalidation.failed"]
-            if ($mode -eq "A") {
-                if ($wFailed -gt 0) { $reasons += "worker invalidations failed with Redis up ($wFailed)" }
-                if ($aFailed -gt 0) { $reasons += "API invalidations failed with Redis up ($aFailed)" }
-                if ($wSent -le 0) { $reasons += "the worker sent no invalidations" }
-            }
-            elseif ($isB) {
-                if (($wSent + $wFailed + $aSent + $aFailed) -gt 0) { $reasons += "invalidations ran in TTL-only mode (worker $wSent/$wFailed, API $aSent/$aFailed)" }
-            }
-            elseif ($wSent -le 0) { $reasons += "the worker sent no invalidations (outside the outage it must)" }
+            # A and B: the whole run; C: outside the outage window (pre-outage + post-recovery segments). BUG-017.
+            $verdict = Get-InvalidationVerdict $mode $judgedOn["worker.settlement_balance_invalidations_total.sent"] $judgedOn["worker.settlement_balance_invalidations_total.failed"] `
+                $judgedOn["api.ledger.balance.cache.invalidation.sent"] $judgedOn["api.ledger.balance.cache.invalidation.failed"]
+            $reasons += $verdict.reasons
+            $invalidations = $verdict.report
+            $invalidations["judged_on"] = $(if ($atOutage) { "outside the outage (pre + post segments)" } else { "the whole run" })
+            $connecting = $summary.metrics.http_req_connecting
+            $connections = [ordered]@{ new_connections = (Get-K6Count $summary "new_connections"); no_response = (Get-K6Count $summary "no_response");
+                http_req_connecting_max_ms = $(if ($connecting) { [Math]::Round([decimal] $connecting.max, 1) } else { $null });
+                request_failed = (Get-RequestFailures (Join-Path $raw "k6.err")) }
             $failed = @()
             # k6's exit codes: 99 = thresholds failed (here: stale_miss or stale_bypass > 0); anything else is the run's own
             # failure (107 = a script exception, e.g. setup() could not reach the API), not a finding.
@@ -442,12 +526,17 @@ foreach ($mode in $Modes) {
                 passed = ($failed.Count -eq 0); failed_because = $failed; outage = $outage;
                 stale_hit = (Get-K6Count $summary "stale_hit"); stale_miss = (Get-K6Count $summary "stale_miss");
                 stale_bypass = (Get-K6Count $summary "stale_bypass"); judged_reads = (Get-K6Count $summary "judged_reads");
+                invalidations = $invalidations; connections = $connections; warm_up = $warmUp; recovery = $recovery;
                 worker_started = $started }
             $validity | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 (Join-Path $raw "validity.json")
             [ordered]@{ environment = $environment; mode = $mode; run = $run; seed = $Seed; vus = $Vus; duration_s = $DurationSeconds;
                 customers_per_vu = $CustomersPerVu; weights = $Weights; decline_percent = $DeclinePercent;
-                outage_start_s = $OutageStartSeconds; outage_s = $OutageSeconds } | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 (Join-Path $raw "env.json")
+                outage_start_s = $OutageStartSeconds; outage_s = $OutageSeconds; api_bench_flags = $benchFlags } | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 (Join-Path $raw "env.json")
             Log ("mode $mode run ${run}: valid=" + $validity.valid + " passed=" + $validity.passed + " " + (($reasons + $failed) -join "; "))
+            Log ("  invalidations ($($invalidations.judged_on)): worker $($invalidations.worker.sent)/$($invalidations.worker.failed) failed_ratio=$($invalidations.worker.failed_ratio); " +
+                "API $($invalidations.api.sent)/$($invalidations.api.failed) failed_ratio=$($invalidations.api.failed_ratio)")
+            Log ("  connections: new=$($connections.new_connections) no_response=$($connections.no_response) connecting_max_ms=$($connections.http_req_connecting_max_ms) " +
+                "failed=[" + (($connections.request_failed.Keys | ForEach-Object { "$($connections.request_failed[$_])x $_" }) -join "; ") + "]")
             if (-not $validity.valid -or -not $validity.passed) { $failures += "$mode-$run" }
         }
         catch {
