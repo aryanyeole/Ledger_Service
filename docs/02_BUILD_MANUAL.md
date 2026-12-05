@@ -241,14 +241,18 @@ Get-Content infra\k6\transfers.js -Raw | docker run --rm -i -e BASE_URL=http://h
 # (process trees) and restores Redis if the run took it down. Raw outputs go to <-OutputDir>/<mode>-<run>/ (default
 # docs/load-tests/raw/m5): k6 summary and stdout, service logs, counters (before/after; C modes also at outage start
 # and after recovery), Redis INFO, env.json with hardware and the bench flags, validity.json (with invalidation
-# failures as count and ratio, and new connections / failed requests). Only the small evidence files are committed (k6-summary.json, counters.json, env.json,
-# validity.json, redis-info-*.txt); .gitignore keeps the logs, stderr and k6's stdout out permanently.
+# failures as count and ratio, new connections / failed requests, and `judged`: the judged-only hit rate and stale hits
+# by account role, BUG-018). Only the small evidence files are committed (k6-summary.json, counters.json, env.json,
+# validity.json, redis-info-*.txt); read each before committing (no secrets). .gitignore keeps the logs, stderr and
+# k6's stdout out permanently. A set that is rerun never overwrites the old one: move its runs to
+# docs/load-tests/raw/m5/superseded-<n>/ first, and the report lists the superseded set and every invalid run (D-146).
 # DB credentials come from the environment if LEDGER_API_APP_PASSWORD, LEDGER_API_OWNER_PASSWORD and
 # SETTLEMENT_WORKER_PASSWORD are all set, else from .env; never printed. Exits 1 if any run is invalid or fails.
 # Invalid runs are rerun, never silently dropped: the report lists every invalid run with its reason (D-146).
 # The harness's own self-test (a stub API; exact -> exit 0, off-by-0.01 reads -> stale counted, exit 99):
 # infra\k6\selftest\README.md
-.\scripts\bench-cache.ps1 -Modes A,B,C-stopped,C-paused -Runs 3 -DurationSeconds 300 -Vus 20 -Seed 42
+# T15's full set (docs/load-tests/m5-cache-benchmark.md §1):
+.\scripts\bench-cache.ps1 -Modes A,B,C-stopped,C-paused -Runs 3 -DurationSeconds 180 -Vus 8 -OutageStartSeconds 60 -OutageSeconds 30
 # A smoke run goes outside the repo:
 .\scripts\bench-cache.ps1 -Modes A -Runs 1 -DurationSeconds 30 -Vus 2 -OutputDir "$env:TEMP\ledger-bench-smoke"
 # The stale judge's unit test, in the same image:
@@ -356,7 +360,27 @@ docker compose exec redis redis-cli CONFIG GET appendonly          # expect no
 docker compose exec redis redis-cli CONFIG GET maxmemory-policy    # expect allkeys-lru
 docker compose exec redis redis-cli DBSIZE                         # expect 0
 ```
-Flush on any Postgres reset or restore, and the pause/flush drills: docs/design/cache-invalidation.md §9.
+Flush Redis on any Postgres reset or restore (docs/design/cache-invalidation.md §9.1, D-138):
+```powershell
+docker compose exec redis redis-cli FLUSHALL
+```
+Drills (design doc §9.2):
+```powershell
+# Pause: the server accepts bytes but doesn't answer (§5 rows 2-2e). Watch X-Cache: bypass,
+# cache_invalidation_failed and reconciliation_lock_unavailable, then resume.
+docker compose pause redis
+docker compose unpause redis
+# Flush mid-run (§5 row 3)
+docker compose exec redis redis-cli FLUSHALL
+# Inspect
+docker compose exec redis redis-cli DBSIZE
+docker compose exec redis redis-cli INFO stats | Select-String "evicted_keys"
+docker compose exec redis redis-cli PTTL ledger:v1:reconcile:lease
+docker compose exec redis redis-cli --scan --pattern "ledger:v1:bal:*" | Select-Object -First 20
+```
+Host-side clients (the jar, the worker, the bench) reach Compose's Postgres, Kafka and Redis on `127.0.0.1`, never
+`localhost`: on Windows `localhost` resolves to `::1` first, and a refused `::1` connection takes about 2 s, which
+outlasts redis-py's 200 ms connect timeout. Compose's Kafka host listener is advertised as `127.0.0.1:9092` (D-154).
 
 Dev broker topic check:
 ```powershell
