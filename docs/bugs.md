@@ -32,8 +32,9 @@
 | BUG-013 | 2026-11-03 19:23 | M4 | CheckThenInsertIdempotencyTest's round produced one transfer on CI, so the D-017 control failed its overlap check against a correct system | P2 proof evidence, D-067 (component: ledger-api tests) | fixed | c1aaf55 (PR #64) |
 | BUG-014 | 2026-11-16 15:33 | M5 | ConcurrentIdempotentPaymentTest misses its D-106 server-overlap floor on CI | P2 proof evidence, D-067/D-106 (component: ledger-api tests) | fixed | d71035f (PR #70) |
 | BUG-015 | 2026-11-16 17:44 | M5 | CheckThenInsertIdempotencyTest's BUG-013 regression test counted one server arrival, not two, on main | P2 proof evidence, D-133 (component: ledger-api tests, `ServerArrivals`) | fixed | 5038914 (PR #71) |
-| BUG-016 | 2026-11-16 19:05 | M5 | RedisClientSmokeTest's context fails to start: the test Redis's empty check times out connecting | none (component: ledger-api tests, `RedisTestcontainersConfiguration`) | open | — |
-| BUG-017 | 2026-11-22 22:15 | M5 | The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup | none (component: cache benchmark runner, `scripts/bench-cache.ps1`) | open | — |
+| BUG-016 | 2026-11-16 19:05 | M5 | RedisClientSmokeTest's context fails to start: the test Redis's empty check times out connecting | none (component: ledger-api tests, `RedisTestcontainersConfiguration`) | fixed | 3c3ea3a (PR #72) |
+| BUG-017 | 2026-11-22 22:15 | M5 | The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup | none (component: cache benchmark runner, `scripts/bench-cache.ps1`) | fixed | ec2d53f (PR #87) |
+| BUG-018 | 2026-12-05 13:30 | M5 | The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role | none (component: cache benchmark, `infra/k6/cache-benchmark.js`) | open | — |
 
 ---
 
@@ -918,7 +919,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-016 — RedisClientSmokeTest's context fails to start: the test Redis's empty check times out connecting
 
 - **Found:** 2026-11-16 19:05 · M5 · while verifying BUG-015's fix · branch `m5/bug-015-arrival-recorded-late` (the failing code is on `main`, from PR #67)
-- **Status:** open
+- **Status:** fixed
 - **Component:** ledger-api tests (`RedisTestcontainersConfiguration.EmptyRedis`, the D-138 `DBSIZE = 0` check run at context start; seen through `cache/RedisClientSmokeTest`)
 - **Property / invariant touched:** none. No production code is involved: the failing call is the test configuration's own readiness check, before any test ran. D-138's "every test Redis starts empty" guard couldn't run, so the context refused to start.
 - **Symptom:** a local full `.\mvnw.cmd -B verify` (working tree = `main` `d71035f` plus BUG-015's uncommitted test-only changes to `ServerArrivals` and its five callers) failed: `Tests run: 627, Failures: 0, Errors: 7`. All 7 errors are RedisClientSmokeTest's tests: its context failed once and the other six were skipped by the context failure threshold. The Redis container had started (Testcontainers' log wait for "Ready to accept connections" passed) about half a second before the check ran.
@@ -948,7 +949,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - `EmptyRedis` builds its own URI (`RedisTestcontainersConfiguration.patientUri`: database 0, 5 s timeout, which also bounds the handshake) and retries connect + DBSIZE every 200 ms until a 30 s deadline, failing with the last exception. The `DBSIZE = 0` check (D-138) is unchanged.
   - `RedisClientSmokeTest.raw()` uses the same patient URI with the gateway's `clientOptions()`. A one-off probe showed the handshake is bounded by the URI timeout, not `TimeoutOptions`: patient URI (5 s) + `clientOptions()` (`TimeoutOptions` 100 ms) waited out a 500 ms pause and connected (`PING PONG; DBSIZE 0`), so the RESP3 assertion still exercises the gateway's real client options. Recorded in docs/design/cache-invalidation.md §2.3.
   - `RedisTestSupport.awaitGatewayReady(gateway)` polls a gateway read until it's available, bounded at 10 s (riding out bypass windows), failing with "gateway never connected"; `RedisClientSmokeTest` calls it in a `@BeforeEach`. T4's cache-on tests reuse it.
-  - **Commits:** on `m5/bug-016-empty-redis-probe` (squash SHA to follow after merge).
+  - **Commit:** `3c3ea3a` · PR #72.
 - **Regression test:** `EmptyRedisProbeTest.emptyCheckWaitsOutASlowFirstConnection` (`services/ledger-api/src/test/java/dev/aryanyeole/ledgerapi/`).
   - **Red before:** the full local verify above (`RedisClientSmokeTest` context, 7 errors), and the reproduction on `main`'s `EmptyRedis` (above).
   - **Green after:** `EMPTY_REDIS_PROBE paused 500 ms, check passed after 548 ms`; `RedisClientSmokeTest` 7 of 7. The gateway warm-up has no red of its own beyond this one.
@@ -962,7 +963,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-017 — The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup
 
 - **Found:** 2026-11-22 22:15 · M5 · T15, first benchmark set · harness on `main` since PR #85 (run at `948b156`); entry opened 2026-12-04 19:11 on branch `m5/bug-017-bench-validity`
-- **Status:** open
+- **Status:** fixed
 - **Component:** cache benchmark runner (`scripts/bench-cache.ps1`, the "judge validity" step)
 - **Property / invariant touched:** none. No production code is involved. The D-146 run-validity evidence is: the rule discarded a run for the phenomenon the benchmark measures, which biases the set that survives.
 - **Symptom:** run A-1 of T15's first set was marked invalid for 13 failed API invalidations with Redis up. Console line:
@@ -986,7 +987,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - And it fires on failures made during k6 setup: the "before" snapshot is taken before k6 starts, and the API opens its Redis connection lazily on first use.
   - So its verdict depended on whether one first connection happened to be slow, not on whether the mode ran as configured.
 - **Why it wasn't caught earlier:** the T14 smoke runs (30 s, 2 VUs) had no partial failures with Redis up, so the rule was only ever exercised on the all-fail case it was written for.
-- **Fix:** harness only (`scripts/`, `infra/k6/`), on `m5/bug-017-bench-validity` (squash SHA to follow after merge).
+- **Fix:** harness only (`scripts/`, `infra/k6/`). Commit `ec2d53f` · PR #87.
   - **The rule** moves to `scripts/bench-validity.ps1` (`Get-InvalidationVerdict`, dot-sourced by the runner).
     - In A, and in C outside the outage, a run is invalid only if a service sent no invalidations: it attempted none, or every attempt failed.
     - Partial failures are reported per run in `validity.json` (`invalidations`: sent, failed, `failed_ratio`).
@@ -1003,7 +1004,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
     ```
   - **Green after:** `PASS BUG-017 A-1: partial API failures leave the run valid`, `PASS BUG-017 A-1: API failures reported as count and ratio` (sent 3331, failed 13, `failed_ratio` 0.0039), `all passed`.
 - **Decision Log impact:** D-146 amended (the validity rule, outage-segment snapshots, the gateway warm-up, the bench-time keep-alive flag).
-- **Summary (one sentence):** written once fixed.
+- **Summary (one sentence):** the runner's mode-A rule invalidated a run for any invalidation failure with Redis up, including setup-time failures from the API's lazy first Redis connect; now only a service that sent none invalidates the run, partial failures are reported as count and ratio, and the gateway is warmed before the first snapshot.
 - **Notes:**
   - **Context: the connection stall (an environment property, not a code defect; no entry of its own).** Every failed request in T15's first set was the same error:
     - **Scale:** 161 of 1,551,804 requests across all 12 runs failed with `dial: i/o timeout`, in bursts of 3–8 within 1–3 s, two or three bursts per run, in every mode. k6 gives up on a connection after 30 s, and the longest iteration is about 30.1 s in every run. In 10 runs, connections that did succeed took 11–19 s (the largest `http_req_connecting` value); a normal connect takes 14–28 ms.
@@ -1011,3 +1012,34 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
     - **Exposure:** Tomcat closes a keep-alive connection after 100 requests by default (nothing in `application.yml` overrides it). At about 700 requests/s that's roughly 1,100–1,500 new k6 connections per run, each crossing Docker Desktop's `host.docker.internal` forwarding. About 1% of them stalled.
     - **Effect:** five runs were invalid through `judged_incomplete`: A-1, A-3, B-1, B-2 and C-stopped-1. The seven valid runs had the same bursts; none happened to hit an owned (judged) read.
     - **Mitigation, in the same PR:** bench runs pass `server.tomcat.max-keep-alive-requests=-1`. The incomplete-judged-read rule is unchanged.
+  - **Fix confirmed in the rerun (T15, 2026-12-05):** all 12 runs valid.
+    - Every run opened 9 new connections (8 VUs plus setup's), with no failed requests and connects of at most 23.6 ms.
+    - In 6 of the 12 runs the API's first Redis connect failed (`Redis CONNECT failed`), and the warm-up absorbed it before the first snapshot: 5 reads in 2.3–3.2 s.
+
+---
+
+### BUG-018 — The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role
+
+- **Found:** 2026-12-05 13:30 · M5 · T15, writing the benchmark report · branch `m5/t15-cache-benchmark-report` (the failing code is on `main`, from PR #85)
+- **Status:** open
+- **Component:** cache benchmark (`infra/k6/cache-benchmark.js`; the evidence files `scripts/bench-cache.ps1` keeps)
+- **Property / invariant touched:** none. No production code is involved. D-146's report evidence: design doc §8.4 requires the hit rate "overall and judged-only", and T15's evidence files can't give the judged-only one.
+- **Symptom:** the judged-only hit rate can't be computed for any run of T15's set (2026-12-05 12:36–13:19).
+  - `docs/load-tests/raw/m5/A-1/k6-summary.json` has `"judged_reads": {"count":2018,"rate":11.063893382860892}` and nothing per `x_cache`. The same is true in all 12 runs.
+  - k6's stdout (`k6.txt`) has only `judged_reads...................: 2018   11.063893/s`.
+  - The API's counters (`ledger.balance.cache.read{result}`) count every balance read and can't separate judged reads from foreign ones.
+  - **Stale hits by account role** (§8.7: "stale hits split by account role (customer, merchant)") can't be given either. The export has `"stale_hit": {"count":594,…}` for B-1 and nothing per role. The script never records the role: a stale read is counted with `counter.add(1, { x_cache: xCache })` only. In T15's set this matters for mode B's 1,562 stale hits. Modes A and C had none.
+- **How detected:** computing the report's metrics from the committed evidence files while writing `docs/load-tests/m5-cache-benchmark.md`. The judged-only hit rate was found at 2026-12-05 13:30; the role split at 13:34, while checking the report against §8.7.
+- **Reproduction:** `(Get-Content docs\load-tests\raw\m5\A-1\k6-summary.json -Raw | ConvertFrom-Json).metrics.PSObject.Properties.Name` lists `judged_reads` and no `judged_reads{x_cache:…}` sub-metric.
+- **Time to diagnose:** confirmed at observation, from the export's metric list and the script.
+- **Root cause:**
+  - The script tags each judged read with its `X-Cache` value (`judgedReads.add(1, { x_cache: xCache })`, `infra/k6/cache-benchmark.js`), so the breakdown exists inside k6.
+  - But `--summary-export` writes a tagged sub-metric only when a threshold references it, and the script declares thresholds only on `stale_miss` and `stale_bypass`. So the breakdown never reaches the evidence files.
+  - For the role split there is no tag at all: `read()` knows whether the account is the VU's merchant, but the stale counters aren't tagged with it.
+- **Why it wasn't caught earlier:** neither the T14 smoke runs nor the self-test computed the report's metrics from the evidence files. Each checked the stale counters and validity, whose totals are untagged. Nothing checked the harness against §8.7's list.
+- **Fix:** to follow.
+- **Regression test:** to follow.
+- **Decision Log impact:** none expected.
+- **Summary (one sentence):** written once fixed.
+- **Notes:**
+  - T15's report says the judged-only hit rate wasn't recorded and gives the overall rate (from the API's counters, which match k6's read count exactly in A and B). It gives stale hits per run without the role split.

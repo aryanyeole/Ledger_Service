@@ -1,0 +1,164 @@
+﻿{
+    "before":  {
+                   "api":  {
+                               "ledger.balance.cache.read.hit":  0.0,
+                               "ledger.balance.cache.read.miss":  1.0,
+                               "ledger.balance.cache.read.bypass":  4.0,
+                               "ledger.balance.cache.read.unparseable":  0.0,
+                               "ledger.balance.cache.populate.written":  1.0,
+                               "ledger.balance.cache.populate.stale_token":  0.0,
+                               "ledger.balance.cache.populate.unavailable":  0.0,
+                               "ledger.balance.cache.invalidation.sent":  0.0,
+                               "ledger.balance.cache.invalidation.failed":  0.0,
+                               "ledger.idempotency.cache.read.hit":  0.0,
+                               "ledger.idempotency.cache.read.miss":  0.0,
+                               "ledger.idempotency.cache.read.bypass":  0.0
+                           },
+                   "worker":  {
+                                  "settlement_balance_invalidations_total.sent":  0,
+                                  "settlement_balance_invalidations_total.failed":  0
+                              }
+               },
+    "outage_start":  {
+                         "api":  {
+                                     "ledger.balance.cache.read.hit":  2446.0,
+                                     "ledger.balance.cache.read.miss":  1682.0,
+                                     "ledger.balance.cache.read.bypass":  4.0,
+                                     "ledger.balance.cache.read.unparseable":  0.0,
+                                     "ledger.balance.cache.populate.written":  1675.0,
+                                     "ledger.balance.cache.populate.stale_token":  8.0,
+                                     "ledger.balance.cache.populate.unavailable":  0.0,
+                                     "ledger.balance.cache.invalidation.sent":  1388.0,
+                                     "ledger.balance.cache.invalidation.failed":  0.0,
+                                     "ledger.idempotency.cache.read.hit":  0.0,
+                                     "ledger.idempotency.cache.read.miss":  1388.0,
+                                     "ledger.idempotency.cache.read.bypass":  0.0
+                                 },
+                         "worker":  {
+                                        "settlement_balance_invalidations_total.sent":  687.0,
+                                        "settlement_balance_invalidations_total.failed":  0
+                                    }
+                     },
+    "recovered":  {
+                      "api":  {
+                                  "ledger.balance.cache.read.hit":  2465.0,
+                                  "ledger.balance.cache.read.miss":  1703.0,
+                                  "ledger.balance.cache.read.bypass":  2092.0,
+                                  "ledger.balance.cache.read.unparseable":  0.0,
+                                  "ledger.balance.cache.populate.written":  1696.0,
+                                  "ledger.balance.cache.populate.stale_token":  8.0,
+                                  "ledger.balance.cache.populate.unavailable":  0.0,
+                                  "ledger.balance.cache.invalidation.sent":  1429.0,
+                                  "ledger.balance.cache.invalidation.failed":  684.0,
+                                  "ledger.idempotency.cache.read.hit":  0.0,
+                                  "ledger.idempotency.cache.read.miss":  1398.0,
+                                  "ledger.idempotency.cache.read.bypass":  716.0
+                              },
+                      "worker":  {
+                                     "settlement_balance_invalidations_total.sent":  712.0,
+                                     "settlement_balance_invalidations_total.failed":  184.0
+                                 }
+                  },
+    "after":  {
+                  "api":  {
+                              "ledger.balance.cache.read.hit":  5776.0,
+                              "ledger.balance.cache.read.miss":  4257.0,
+                              "ledger.balance.cache.read.bypass":  2092.0,
+                              "ledger.balance.cache.read.unparseable":  0.0,
+                              "ledger.balance.cache.populate.written":  4234.0,
+                              "ledger.balance.cache.populate.stale_token":  23.0,
+                              "ledger.balance.cache.populate.unavailable":  0.0,
+                              "ledger.balance.cache.invalidation.sent":  3370.0,
+                              "ledger.balance.cache.invalidation.failed":  684.0,
+                              "ledger.idempotency.cache.read.hit":  0.0,
+                              "ledger.idempotency.cache.read.miss":  3338.0,
+                              "ledger.idempotency.cache.read.bypass":  716.0
+                          },
+                  "worker":  {
+                                 "settlement_balance_invalidations_total.sent":  1847.0,
+                                 "settlement_balance_invalidations_total.failed":  184.0
+                             }
+              },
+    "delta":  {
+                  "api.ledger.balance.cache.read.hit":  5776.0,
+                  "api.ledger.balance.cache.read.miss":  4256.0,
+                  "api.ledger.balance.cache.read.bypass":  2088.0,
+                  "api.ledger.balance.cache.read.unparseable":  0.0,
+                  "api.ledger.balance.cache.populate.written":  4233.0,
+                  "api.ledger.balance.cache.populate.stale_token":  23.0,
+                  "api.ledger.balance.cache.populate.unavailable":  0.0,
+                  "api.ledger.balance.cache.invalidation.sent":  3370.0,
+                  "api.ledger.balance.cache.invalidation.failed":  684.0,
+                  "api.ledger.idempotency.cache.read.hit":  0.0,
+                  "api.ledger.idempotency.cache.read.miss":  3338.0,
+                  "api.ledger.idempotency.cache.read.bypass":  716.0,
+                  "worker.settlement_balance_invalidations_total.sent":  1847.0,
+                  "worker.settlement_balance_invalidations_total.failed":  184.0
+              },
+    "segments":  {
+                     "pre":  {
+                                 "api.ledger.balance.cache.read.hit":  2446.0,
+                                 "api.ledger.balance.cache.read.miss":  1681.0,
+                                 "api.ledger.balance.cache.read.bypass":  0.0,
+                                 "api.ledger.balance.cache.read.unparseable":  0.0,
+                                 "api.ledger.balance.cache.populate.written":  1674.0,
+                                 "api.ledger.balance.cache.populate.stale_token":  8.0,
+                                 "api.ledger.balance.cache.populate.unavailable":  0.0,
+                                 "api.ledger.balance.cache.invalidation.sent":  1388.0,
+                                 "api.ledger.balance.cache.invalidation.failed":  0.0,
+                                 "api.ledger.idempotency.cache.read.hit":  0.0,
+                                 "api.ledger.idempotency.cache.read.miss":  1388.0,
+                                 "api.ledger.idempotency.cache.read.bypass":  0.0,
+                                 "worker.settlement_balance_invalidations_total.sent":  687.0,
+                                 "worker.settlement_balance_invalidations_total.failed":  0
+                             },
+                     "outage":  {
+                                    "api.ledger.balance.cache.read.hit":  19.0,
+                                    "api.ledger.balance.cache.read.miss":  21.0,
+                                    "api.ledger.balance.cache.read.bypass":  2088.0,
+                                    "api.ledger.balance.cache.read.unparseable":  0.0,
+                                    "api.ledger.balance.cache.populate.written":  21.0,
+                                    "api.ledger.balance.cache.populate.stale_token":  0.0,
+                                    "api.ledger.balance.cache.populate.unavailable":  0.0,
+                                    "api.ledger.balance.cache.invalidation.sent":  41.0,
+                                    "api.ledger.balance.cache.invalidation.failed":  684.0,
+                                    "api.ledger.idempotency.cache.read.hit":  0.0,
+                                    "api.ledger.idempotency.cache.read.miss":  10.0,
+                                    "api.ledger.idempotency.cache.read.bypass":  716.0,
+                                    "worker.settlement_balance_invalidations_total.sent":  25.0,
+                                    "worker.settlement_balance_invalidations_total.failed":  184.0
+                                },
+                     "post":  {
+                                  "api.ledger.balance.cache.read.hit":  3311.0,
+                                  "api.ledger.balance.cache.read.miss":  2554.0,
+                                  "api.ledger.balance.cache.read.bypass":  0.0,
+                                  "api.ledger.balance.cache.read.unparseable":  0.0,
+                                  "api.ledger.balance.cache.populate.written":  2538.0,
+                                  "api.ledger.balance.cache.populate.stale_token":  15.0,
+                                  "api.ledger.balance.cache.populate.unavailable":  0.0,
+                                  "api.ledger.balance.cache.invalidation.sent":  1941.0,
+                                  "api.ledger.balance.cache.invalidation.failed":  0.0,
+                                  "api.ledger.idempotency.cache.read.hit":  0.0,
+                                  "api.ledger.idempotency.cache.read.miss":  1940.0,
+                                  "api.ledger.idempotency.cache.read.bypass":  0.0,
+                                  "worker.settlement_balance_invalidations_total.sent":  1135.0,
+                                  "worker.settlement_balance_invalidations_total.failed":  0.0
+                              }
+                 },
+    "outside_outage":  {
+                           "api.ledger.balance.cache.read.hit":  5757.0,
+                           "api.ledger.balance.cache.read.miss":  4235.0,
+                           "api.ledger.balance.cache.read.bypass":  0.0,
+                           "api.ledger.balance.cache.read.unparseable":  0.0,
+                           "api.ledger.balance.cache.populate.written":  4212.0,
+                           "api.ledger.balance.cache.populate.stale_token":  23.0,
+                           "api.ledger.balance.cache.populate.unavailable":  0.0,
+                           "api.ledger.balance.cache.invalidation.sent":  3329.0,
+                           "api.ledger.balance.cache.invalidation.failed":  0.0,
+                           "api.ledger.idempotency.cache.read.hit":  0.0,
+                           "api.ledger.idempotency.cache.read.miss":  3328.0,
+                           "api.ledger.idempotency.cache.read.bypass":  0.0,
+                           "worker.settlement_balance_invalidations_total.sent":  1822.0,
+                           "worker.settlement_balance_invalidations_total.failed":  0.0
+                       }
+}

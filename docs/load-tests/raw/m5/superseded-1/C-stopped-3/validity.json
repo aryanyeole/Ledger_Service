@@ -1,0 +1,35 @@
+﻿{
+    "mode":  "C-stopped",
+    "run":  3,
+    "valid":  true,
+    "invalid_because":  [
+
+                        ],
+    "passed":  true,
+    "failed_because":  [
+
+                       ],
+    "outage":  {
+                   "action":  "stop",
+                   "at":  "2026-11-23T05:43:00.0886679Z",
+                   "back_at":  "2026-11-23T05:43:31.7992300Z"
+               },
+    "stale_hit":  0,
+    "stale_miss":  0,
+    "stale_bypass":  0,
+    "judged_reads":  1788,
+    "worker_started":  {
+                           "consumer_group":  "bench-settlement-worker",
+                           "fault_point":  null,
+                           "processor_outage":  false,
+                           "reconcile_interval_ms":  null,
+                           "balance_invalidation":  "on",
+                           "reconcile_lease":  "off",
+                           "reconcile_lock_ttl_ms":  null,
+                           "correlation_id":  null,
+                           "event":  "worker_started",
+                           "service":  "settlement-worker",
+                           "level":  "info",
+                           "timestamp":  "2026-11-23T05:41:56.585043Z"
+                       }
+}

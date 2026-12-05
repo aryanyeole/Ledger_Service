@@ -1,0 +1,69 @@
+﻿{
+    "mode":  "C-stopped",
+    "run":  1,
+    "valid":  true,
+    "invalid_because":  [
+
+                        ],
+    "passed":  true,
+    "failed_because":  [
+
+                       ],
+    "outage":  {
+                   "action":  "stop",
+                   "at":  "2026-12-05T19:59:51.9643661Z",
+                   "back_at":  "2026-12-05T20:00:24.1067841Z",
+                   "recovered_at":  "2026-12-05T20:00:25.4312237Z"
+               },
+    "stale_hit":  0,
+    "stale_miss":  0,
+    "stale_bypass":  0,
+    "judged_reads":  1065,
+    "invalidations":  {
+                          "worker":  {
+                                         "sent":  1704.0,
+                                         "failed":  0.0,
+                                         "failed_ratio":  "0.0000"
+                                     },
+                          "api":  {
+                                      "sent":  3148.0,
+                                      "failed":  0.0,
+                                      "failed_ratio":  "0.0000"
+                                  },
+                          "judged_on":  "outside the outage (pre + post segments)"
+                      },
+    "connections":  {
+                        "new_connections":  9,
+                        "no_response":  0,
+                        "http_req_connecting_max_ms":  14.5,
+                        "request_failed":  {
+
+                                           }
+                    },
+    "warm_up":  {
+                    "account_id":  3,
+                    "x_cache":  "miss",
+                    "reads":  1,
+                    "ms":  1009
+                },
+    "recovery":  {
+                     "account_id":  3,
+                     "x_cache":  "miss",
+                     "reads":  5,
+                     "ms":  1323
+                 },
+    "worker_started":  {
+                           "consumer_group":  "bench-settlement-worker",
+                           "fault_point":  null,
+                           "processor_outage":  false,
+                           "reconcile_interval_ms":  null,
+                           "balance_invalidation":  "on",
+                           "reconcile_lease":  "off",
+                           "reconcile_lock_ttl_ms":  null,
+                           "correlation_id":  null,
+                           "event":  "worker_started",
+                           "service":  "settlement-worker",
+                           "level":  "info",
+                           "timestamp":  "2026-12-05T19:58:46.952980Z"
+                       }
+}

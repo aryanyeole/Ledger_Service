@@ -1,0 +1,59 @@
+﻿{
+    "mode":  "B",
+    "run":  2,
+    "valid":  true,
+    "invalid_because":  [
+
+                        ],
+    "passed":  true,
+    "failed_because":  [
+
+                       ],
+    "outage":  null,
+    "stale_hit":  578,
+    "stale_miss":  0,
+    "stale_bypass":  0,
+    "judged_reads":  2426,
+    "invalidations":  {
+                          "worker":  {
+                                         "sent":  0,
+                                         "failed":  0,
+                                         "failed_ratio":  null
+                                     },
+                          "api":  {
+                                      "sent":  0,
+                                      "failed":  0,
+                                      "failed_ratio":  null
+                                  },
+                          "judged_on":  "the whole run"
+                      },
+    "connections":  {
+                        "new_connections":  9,
+                        "no_response":  0,
+                        "http_req_connecting_max_ms":  7.4,
+                        "request_failed":  {
+
+                                           }
+                    },
+    "warm_up":  {
+                    "account_id":  3,
+                    "x_cache":  "miss",
+                    "reads":  1,
+                    "ms":  860
+                },
+    "recovery":  null,
+    "worker_started":  {
+                           "consumer_group":  "bench-settlement-worker",
+                           "fault_point":  null,
+                           "processor_outage":  false,
+                           "reconcile_interval_ms":  null,
+                           "balance_invalidation":  "off",
+                           "reconcile_lease":  "off",
+                           "reconcile_lock_ttl_ms":  null,
+                           "correlation_id":  null,
+                           "event":  "worker_started",
+                           "service":  "settlement-worker",
+                           "level":  "warning",
+                           "timestamp":  "2026-12-05T19:51:36.533269Z"
+                       }
+}
