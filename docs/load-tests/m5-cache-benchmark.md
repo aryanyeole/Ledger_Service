@@ -39,7 +39,10 @@ Evidence: [`docs/load-tests/raw/m5/`](raw/m5/), one folder per run (`<mode>-<run
   - 9 new connections per run (8 VUs plus setup's);
   - connects of at most 23.6 ms;
   - 0 requests with no response and 0 failed requests (§4.5).
-- **The API's lazy first Redis connect failed in 6 of 12 runs** (A-1, A-2, A-3, B-1, B-3, C-paused-3: `Redis CONNECT failed` in `api.log`, 1.7–3.7 s after the API started). The warm-up absorbed each one before the first counter snapshot, in 5 reads over 2.3–3.2 s. In the other six runs the warm-up answered in 1 read.
+- **The API's lazy first Redis connect failed in 6 of 12 runs, with Redis up** (A-1, A-2, A-3, B-1, B-3, C-paused-3: `Redis CONNECT failed (RedisConnectionException)` in `api.log`, 1.7–3.7 s after the API started).
+  - It was a first connect from a cold JVM, through Docker Desktop's forwarding, that didn't complete within the gateway's 100–200 ms budget (D-137). This setup can't say which of the two made it slow.
+  - The warm-up absorbed each one before the first counter snapshot, in 5 reads over 2.3–3.2 s. In the other six runs the warm-up answered in 1 read.
+  - Without a warm-up, as in production, it costs about 1 s of bypass after each API start: reads go to the DB, and invalidations made in that window fail (BUG-017's A-1).
 - **One Redis command timeout with Redis up was counted in this set:** C-paused-1 at 13:09:42, an `MGET` 48 s before its pause. It opened a 1 s bypass: 18 balance-read bypasses and 6 idempotency-cache bypasses in that run's pre-outage segment.
 - **What this setup can't separate:** Redis command timeouts on this machine (T5, T13, the first set, and C-paused-1 here) can't be split into in-JVM contention versus forwarding stalls.
 
@@ -229,6 +232,65 @@ The configured outage is 30 s; the extra 1.0–2.1 s is the compose commands' ow
 - **Mode B:** 390–594 stale hits per run. These are the positive control (TTL-only, 1 s): the judge sees staleness when it's there. Their customer/merchant split isn't recorded (BUG-018).
 - **Every mode:** stale misses and stale bypasses (DB reads) are 0 in every run (§8.6).
 
+### 4.7 Settlement under the outage
+
+**The question:** settle wait p50 rose about ×3 with Redis stopped and about ×2 with it paused (§4.3). The hypothesis tested: the worker settles serially, and each settle waits out its failing invalidation (bounded at 300 ms), so its throughput falls below the authorize rate.
+
+**Sources:**
+- **Worker log** (`worker.jsonl`, kept locally, not committed):
+  - `processor_called` → `payment_settled` / `payment_released` (after the DB commit);
+  - → `cache_invalidation_failed` for the same payment, whose timestamp minus the commit line's is the failed invalidation's measured duration;
+  - → the next record's `processor_called`. The worker logs no offset-commit event, so a "cycle" is `processor_called` to the next `processor_called`.
+- **Backlog:** from the run's `payments` rows, read from the dev database after the run (read-only, selected by the run's merchants in `setup_data`). Backlog = payments authorized (`created_at`) but not yet `SETTLED` or `FAILED` (`updated_at`). Kafka lag itself wasn't sampled during runs.
+- **Clock check:** the worker's commit log line minus the row's `updated_at` has a median of 53.5–62.1 ms in every run, so the two clocks agree well enough to combine.
+
+**The worker processes records one at a time across all partitions.** It runs one consumer loop (`consumer.py`), and it awaits the post-commit invalidation (`after_commit`) before committing the offset and taking the next record. That makes it serial across partitions, not only within each one.
+
+**Baseline (A and B, Redis up):**
+- authorizes arrived at 11.95–14.47/s; the worker completed 11.03–13.63/s;
+- the backlog grew from 1 to 97–182 by the run's end;
+- the worker's cycle p50 was 62.4–75.6 ms;
+- authorize → status change (DB) p50 was 9,578–9,640 ms in A and 8,287–10,472 ms in B.
+
+So even with Redis up, the serial worker ran slightly below the authorize rate on this workload. Mode A's ~9.6 s settle wait is queueing, not processing.
+
+**Mode C by segment.** Segments start at the run's first authorize, at outage start, and at recovery, matching §4.4's boundaries.
+
+| Run | Segment | Duration | Authorizes/s | Completions/s | Backlog start → end | Worker cycle p50 (ms) | Failed invalidations: n · duration p50 / max (ms) · total wait |
+|---|---|---|---|---|---|---|---|
+| C-stopped-1 | pre | 57.8 s | 12.03 | 9.96 | 1 → 120 | 81.0 | 0 |
+| C-stopped-1 | outage | 33.5 s | 14.25 | **3.91** | 120 → **466** | **276.2** | 112 · 209.1 / 217.7 · 22.8 s |
+| C-stopped-1 | post | 91.9 s | 12.93 | 12.78 | 466 → 479 | 70.9 | 0 |
+| C-stopped-2 | pre | 57.6 s | 12.69 | 10.72 | 1 → 113 | 81.8 | 0 |
+| C-stopped-2 | outage | 33.4 s | 14.16 | **3.83** | 113 → **458** | **272.6** | 111 · 208.8 / 219.6 · 22.9 s |
+| C-stopped-2 | post | 92.3 s | 12.38 | 12.30 | 458 → 465 | 74.3 | 0 |
+| C-stopped-3 | pre | 57.8 s | 15.37 | 13.00 | 1 → 137 | 68.3 | 0 |
+| C-stopped-3 | outage | 33.3 s | 13.49 | **3.79** | 137 → **460** | **280.6** | 109 · 210.0 / 217.8 · 22.4 s |
+| C-stopped-3 | post | 92.4 s | 11.32 | 11.67 | 460 → 427 | 77.0 | 0 |
+| C-paused-1 | pre | 57.9 s | 12.02 | 10.23 | 1 → 104 | 83.8 | 0 |
+| C-paused-1 | outage | 32.1 s | 12.52 | **6.14** | 104 → **309** | **161.8** | 178 · 109.9 / 119.2 · 19.6 s |
+| C-paused-1 | post | 93.5 s | 12.95 | 12.59 | 309 → 341 | 71.2 | 0 |
+| C-paused-2 | pre | 57.6 s | 14.71 | 12.37 | 1 → 135 | 72.1 | 0 |
+| C-paused-2 | outage | 32.0 s | 12.66 | **6.13** | 135 → **344** | **164.0** | 178 · 109.4 / 122.7 · 19.6 s |
+| C-paused-2 | post | 94.0 s | 12.53 | 12.44 | 344 → 352 | 72.5 | 0 |
+| C-paused-3 | pre | 57.4 s | 14.30 | 12.00 | 1 → 132 | 75.9 | 0 |
+| C-paused-3 | outage | 32.1 s | 13.41 | **6.41** | 132 → **357** | **161.5** | 184 · 109.5 / 118.5 · 20.2 s |
+| C-paused-3 | post | 93.9 s | 12.53 | 12.63 | 357 → 347 | 70.8 | 0 |
+
+**What it shows (the hypothesis holds):**
+1. **Each failed invalidation was waited out in full, inside the 300 ms bound.**
+   - Stopped: 208.8–210.0 ms p50, at most 219.6 ms, mostly `TimeoutError` (107–110 per run, plus 1–3 `ConnectionError`). That's the 200 ms connect timeout.
+   - Paused: 109.4–109.9 ms p50, at most 122.7 ms, all `TimeoutError`. That's the 100 ms command timeout.
+   - The gap from a settle's commit to the next record was 216.6–217.1 ms (stopped) and 116.8–117.2 ms (paused) after a failed invalidation, against 8.3–14.5 ms after a successful one.
+2. **Waiting on failed invalidations filled 67%–69% (stopped) and 61%–63% (paused) of the outage segment.** The worker's cycle grew from 68–84 ms to 273–281 ms (stopped) and 162–164 ms (paused). Processing itself (`processor_called` → commit) didn't grow: p50 46–71 ms in the outage against 55–70 ms before it.
+3. **Throughput fell below the authorize rate.**
+   - Completions dropped to 3.79–3.91/s (stopped) and 6.13–6.41/s (paused), against 12.52–14.25 authorizes/s.
+   - So the backlog grew by 323–346 (stopped) and 205–225 (paused) in about 32–33 s.
+4. **The backlog never drained.** After recovery the worker completed about as many payments as arrived (11.67–12.78/s vs 11.32–12.95/s): it had no headroom (see the baseline).
+   - The backlog was still 427–479 (stopped) and 341–352 (paused) at the run's end.
+   - Every later payment queued behind it, which is why the whole-run settle wait p50 rose to 32.1–34.6 s and 20.6–23.1 s (authorize → status change p50 in the DB: 25,481–29,372 ms stopped, 18,595–22,591 ms paused).
+   - So the ×3 / ×2 is specific to this run's shape: a 30 s outage at 60 s into a 180 s run, with a worker that has no spare capacity.
+
 ## 5. T15 checkpoint (open issue from T5 and T13)
 
 The question was whether mode A's Redis bypasses distort the A/B comparison.
@@ -236,20 +298,28 @@ The question was whether mode A's Redis bypasses distort the A/B comparison.
 - With Redis up, bypasses appeared in one run of the whole set: C-paused-1's pre segment, 18 reads from one command timeout (§2).
 - So bypasses don't distort the A/B comparison.
 
+**Load sensitivity, the third data point** (after T5 and T13): with Redis up, the API's first Redis connect failed in 6 of 12 runs (§2). It costs about 1 s of bypass after each API start.
+
 **No D-137 change from this data; a Linux measurement (CI or M9) is still needed to separate contention from forwarding.**
 
 ## 6. Conclusions
 
 On this machine, at this load (8 VUs, balance reads : writes ≈ 3 : 1, 32 accounts):
 
-1. **Invalidate-on-commit (A)** served **0 stale reads in 6,014 judged reads**, with an overall hit rate of 56.9%–57.8%.
-2. **TTL-only at 1 s (B)** served **1,562 stale reads in 6,538 judged reads** (21.7%–25.7% per run), with a higher overall hit rate of 67.9%–69.7%. B's hits include those stale ones.
-3. **With Redis down (C):**
-   - Correctness held: 0 stale reads of any kind, every request answered, and both services' invalidations clean again within 1.0–1.3 s of Redis returning.
-   - The cost: 97.7%–98.7% of balance reads went to the DB during the outage (whole-run hit rate 46.1%–48.3%).
-   - Whole-run HTTP p50/p95 stayed within mode A's range (C 5.42–5.93 / 13.14–15.32 ms vs A 5.23–5.87 / 12.61–18.99 ms).
-   - The worker's throughput fell while Redis was down, and settle and release waits (p50) rose from 9.5–9.6 s to 32.1–34.6 s (stopped) and 20.6–23.1 s (paused).
-   - Outage-window request latency alone isn't recorded (§4.3).
+1. **Freshness cost about 11 points of hit rate.**
+   - **Invalidate-on-commit (A)** served **0 stale reads in 6,014 judged reads**, at an overall hit rate of 56.9%–57.8%.
+   - **TTL-only at 1 s (B)** served **1,562 stale reads in 6,538 judged reads** (21.7%–25.7% per run), at 67.9%–69.7%. B's hits include those stale ones.
+   - The gap is about 11 points (A ~57% vs B ~69%; 10.1–12.8 across run pairs). In A every posting deletes the cached values of the accounts it touches, so the next read of each misses: 4,599–5,635 misses per run in A (of 10,896–13,183 balance reads) against 3,869–3,974 in B (of 12,071–13,131). In B a value lives out its 1 s TTL, stale or not.
+   - This holds for this workload: weights deposit 10 / authorize 15 / owned read 50 / foreign read 25, balance reads : writes ≈ 3 : 1, 32 accounts, 8 VUs.
+2. **With Redis down (C), correctness held:**
+   - 0 stale reads of any kind, and every request answered;
+   - both services' invalidations clean again within 1.0–1.3 s of Redis returning;
+   - during the outage, 97.7%–98.7% of balance reads went to the DB (whole-run hit rate 46.1%–48.3%);
+   - whole-run HTTP p50/p95 stayed within mode A's range (C 5.42–5.93 / 13.14–15.32 ms vs A 5.23–5.87 / 12.61–18.99 ms). Outage-window request latency alone isn't recorded (§4.3).
+3. **The outage's visible cost was settlement throughput (§4.7).**
+   - The worker processes one record at a time and waited out every failing invalidation: about 210 ms each when stopped, about 110 ms when paused. Those waits filled 61%–69% of the outage.
+   - Its throughput fell to 3.8–3.9 payments/s (stopped) and 6.1–6.4/s (paused), against 12.5–14.3 authorizes/s, so a backlog of 205–346 payments built in about 32 s.
+   - With no spare capacity afterwards (even mode A's worker runs slightly below the authorize rate here), the backlog never drained. Settle wait p50 rose from 9.5–9.6 s to 32.1–34.6 s (stopped) and 20.6–23.1 s (paused) over the whole run.
 4. **Not shown by this data:**
    - stale hits in A or C-paused, so neither the commit→invalidate window nor the TTL bound after lost worker invalidations was exercised;
    - the judged-only hit rate and the stale-hit role split (BUG-018).
