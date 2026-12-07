@@ -35,7 +35,7 @@
 | BUG-016 | 2026-11-16 19:05 | M5 | RedisClientSmokeTest's context fails to start: the test Redis's empty check times out connecting | none (component: ledger-api tests, `RedisTestcontainersConfiguration`) | fixed | 3c3ea3a (PR #72) |
 | BUG-017 | 2026-11-22 22:15 | M5 | The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup | none (component: cache benchmark runner, `scripts/bench-cache.ps1`) | fixed | ec2d53f (PR #87) |
 | BUG-018 | 2026-12-05 13:30 | M5 | The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role | none (component: cache benchmark, `infra/k6/cache-benchmark.js`) | fixed | 3bac53f (PR #89) |
-| BUG-019 | 2026-12-06 18:28 | M6 | A malformed X-Api-Key header line is logged verbatim by Tomcat, key included | D-049 (component: ledger-api) | open | |
+| BUG-019 | 2026-12-06 18:28 | M6 | A malformed X-Api-Key header line is logged verbatim by Tomcat, key included | D-049 (component: ledger-api) | fixed | 230b86f (PR #93) |
 
 ---
 
@@ -1076,7 +1076,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-019 — A malformed X-Api-Key header line is logged verbatim by Tomcat, key included
 
 - **Found:** 2026-12-06 18:28 · M6 · Task T1 · branch `m6/t1-log-contract` (the behaviour is on `main`: reproduced at `4278eb7`, 18:29)
-- **Status:** open
+- **Status:** fixed
 - **Component:** ledger-api (embedded Tomcat 11.0.24's request parser, default logging)
 - **Property / invariant touched:** none of 1–7. D-049: "the key is never logged".
 - **Symptom:** a request with a space before the colon in the key's header line (`X-Api-Key : SCRATCH-SECRET-KEY`) gets a 400, and the API's log contains the value. On `main` at `4278eb7`:
@@ -1096,7 +1096,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - `Error parsing HTTP request header`, through `UserDataHelper`. Its default, `INFO_THEN_DEBUG`, logs the first occurrence at INFO and later ones at DEBUG for 24 h. This is the line in the symptom.
   - `Error state [CLOSE_CLEAN] reported while processing request`, at DEBUG, from `AbstractProcessor.setErrorState`. It doesn't go through `UserDataHelper`, so `UserDataHelper.CONFIG` has no effect on it.
 - **Why it wasn't caught earlier:** `ApiEdgeWebTest.apiKeyIsNeverLogged` uses MockMvc, which has no Tomcat and no HTTP parser. No test sent a malformed request to a real server.
-- **Fix:** `LedgerApiApplication.hardenTomcatLogging()`, called from the class's static initializer, sets `UserDataHelper.CONFIG=NONE` and clears `SUPPRESSION_TIME` (0 would make Tomcat ignore `NONE`). `Http11ProcessorLogFilter`, a Logback turbo filter, drops everything below INFO from `Http11Processor`. FIXCOMMIT
+- **Fix:** `LedgerApiApplication.hardenTomcatLogging()`, called from the class's static initializer, sets `UserDataHelper.CONFIG=NONE` and clears `SUPPRESSION_TIME` (0 would make Tomcat ignore `NONE`). `Http11ProcessorLogFilter`, a Logback turbo filter, drops everything below INFO from `Http11Processor`. Commit `230b86f` on `m6/t1b-bug-019-header-log` · PR #93.
 - **Regression test:** `Bug019HeaderLoggingTest` (`services/ledger-api/src/test/java/dev/aryanyeole/ledgerapi/`): two malformed requests with Tomcat's loggers at default level, two at DEBUG.
   - **Red before:** with no filter and `CONFIG` at Tomcat's default (`INFO_THEN_DEBUG`), 2026-12-06, the key was in the log for the first request at default level and for both requests with `org.apache.coyote` at DEBUG:
     ```
