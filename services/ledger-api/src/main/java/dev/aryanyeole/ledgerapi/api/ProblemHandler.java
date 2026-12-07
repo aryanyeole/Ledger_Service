@@ -18,10 +18,15 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 import tools.jackson.core.exc.InputCoercionException;
 import tools.jackson.databind.DatabindException;
 
+import dev.aryanyeole.ledgerapi.db.DbErrors;
+import dev.aryanyeole.ledgerapi.logging.LogEvent;
+import dev.aryanyeole.ledgerapi.money.StoredAmountUnrepresentableException;
+
 // The one error handler: every error response is RFC 9457 application/problem+json with a
 // machine-readable `code`. Framework exceptions keep Spring's status and generic detail and
 // get a code derived from the status. Anything unexpected is a 500 whose body says nothing
-// about the cause; the exception itself goes only to the server log.
+// about the cause; the exception itself goes only to the server log, as one ERROR event (D-157): a
+// sub-cent stored amount names the account and has no stack trace, a deadlock and anything else do.
 @RestControllerAdvice
 public class ProblemHandler extends ResponseEntityExceptionHandler {
 
@@ -36,7 +41,16 @@ public class ProblemHandler extends ResponseEntityExceptionHandler {
 
 	@ExceptionHandler(Exception.class)
 	ResponseEntity<ProblemDetail> handleUnexpected(Exception ex) {
-		log.error("Unhandled exception", ex);
+		if (ex instanceof StoredAmountUnrepresentableException stored) {
+			LogEvent.STORED_AMOUNT_UNREPRESENTABLE.emit(log, "account_id", stored.accountId(), "source",
+					stored.source().toString());
+		}
+		else if (DbErrors.DEADLOCK_DETECTED.equals(DbErrors.sqlState(ex))) {
+			LogEvent.DEADLOCK_DETECTED.emit(log, ex, "sqlstate", DbErrors.DEADLOCK_DETECTED);
+		}
+		else {
+			LogEvent.UNHANDLED_EXCEPTION.emit(log, ex, "exception_class", ex.getClass().getName());
+		}
 		ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
 				"An unexpected error occurred.");
 		body.setProperty(CODE, ProblemCode.INTERNAL_ERROR.value());

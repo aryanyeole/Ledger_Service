@@ -63,7 +63,8 @@ class TransactionsController {
 					entries.getOrDefault(row.id(), List.of())
 						.stream()
 						// Through Money: scale 2, and a sub-cent stored amount is a 500 (D-056).
-						.map((entry) -> new EntryItem(entry.accountId(), new Money(entry.amount())))
+						.map((entry) -> new EntryItem(entry.accountId(),
+								Money.stored(entry.accountId(), entry.amount())))
 						.toList()))
 			.toList();
 		TransactionListing.Row last = more ? page.get(page.size() - 1) : null;

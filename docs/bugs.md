@@ -35,6 +35,7 @@
 | BUG-016 | 2026-11-16 19:05 | M5 | RedisClientSmokeTest's context fails to start: the test Redis's empty check times out connecting | none (component: ledger-api tests, `RedisTestcontainersConfiguration`) | fixed | 3c3ea3a (PR #72) |
 | BUG-017 | 2026-11-22 22:15 | M5 | The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup | none (component: cache benchmark runner, `scripts/bench-cache.ps1`) | fixed | ec2d53f (PR #87) |
 | BUG-018 | 2026-12-05 13:30 | M5 | The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role | none (component: cache benchmark, `infra/k6/cache-benchmark.js`) | fixed | 3bac53f (PR #89) |
+| BUG-019 | 2026-12-06 18:28 | M6 | A malformed X-Api-Key header line is logged verbatim by Tomcat, key included | D-049 (component: ledger-api) | open | |
 
 ---
 
@@ -1069,3 +1070,33 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
     - a scratch copy that also exported stale misses and bypasses by role (not committed), SEED=42, 45 s: merchant stale miss 3, bypass 3, hit 0, so merchant staleness was detected;
     - the same copy at SEED=7 and SEED=1234 (30 s each): merchant stale hits 12 and 6;
     - the final run of the regression test, SEED=42: merchant stale hits 4 of 37 (`judged_reads` 819, hit rate 0.3443).
+
+---
+
+### BUG-019 — A malformed X-Api-Key header line is logged verbatim by Tomcat, key included
+
+- **Found:** 2026-12-06 18:28 · M6 · Task T1 · branch `m6/t1-log-contract` (the behaviour is on `main`: reproduced at `4278eb7`, 18:29)
+- **Status:** open
+- **Component:** ledger-api (embedded Tomcat 11.0.24's request parser, default logging)
+- **Property / invariant touched:** none of 1–7. D-049: "the key is never logged".
+- **Symptom:** a request with a space before the colon in the key's header line (`X-Api-Key : SCRATCH-SECRET-KEY`) gets a 400, and the API's log contains the value. On `main` at `4278eb7`:
+  ```
+  2026-12-06T18:29:11.280-07:00  INFO 32472 --- [ledger-api] [o-auto-1-exec-1] o.apache.coyote.http11.Http11Processor   : Error parsing HTTP request header
+  java.lang.IllegalArgumentException: The HTTP header line [X-Api-Key : SCRATCH-SECRET-KEY] does not conform to RFC 9112. The request has been rejected.
+  ```
+- **How detected:** manual check while writing the "never logged" list of `docs/observability/log-contract.md`: a scratch test (not committed) that sent the request over a raw socket to a `RANDOM_PORT` context, first on the branch, then in a clean worktree of `main`.
+- **Reproduction:** start the API, then:
+  ```powershell
+  $c = [Net.Sockets.TcpClient]::new("localhost", 8080); $s = $c.GetStream()
+  $b = [Text.Encoding]::ASCII.GetBytes("GET /v1/transactions HTTP/1.1`r`nHost: localhost`r`nX-Api-Key : SCRATCH-SECRET-KEY`r`nConnection: close`r`n`r`n")
+  $s.Write($b, 0, $b.Length); [IO.StreamReader]::new($s).ReadToEnd(); $c.Close()
+  ```
+- **Time to diagnose:**
+- **Root cause:**
+- **Why it wasn't caught earlier:**
+- **Fix:**
+- **Regression test:**
+- **Decision Log impact:**
+- **Summary (one sentence):**
+- **Notes:**
+  - Tomcat's own message says later parse errors go to DEBUG. In the same run, a second malformed request (an illegal character in the query string) also got a 400 and was not logged.

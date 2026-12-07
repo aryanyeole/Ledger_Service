@@ -34,10 +34,13 @@ import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -56,6 +59,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import dev.aryanyeole.ledgerapi.ConcurrentRequestHarness;
 import dev.aryanyeole.ledgerapi.ConcurrentRequestHarness.Response;
 import dev.aryanyeole.ledgerapi.LedgerTestSupport;
+import dev.aryanyeole.ledgerapi.LogLines;
 import dev.aryanyeole.ledgerapi.RedisTestSupport;
 import dev.aryanyeole.ledgerapi.RedisTestcontainersConfiguration;
 import dev.aryanyeole.ledgerapi.TestcontainersConfiguration;
@@ -83,6 +87,7 @@ import dev.aryanyeole.ledgerapi.cache.RedisGateway;
 @Import({ TestcontainersConfiguration.class, RedisTestcontainersConfiguration.class, BalanceCacheTest.Wrapper.class })
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT,
 		properties = { EdgeProbe.API_KEYS_PROPERTY, "ledger.cache.balance.enabled=true" })
+@ExtendWith(OutputCaptureExtension.class)
 class BalanceCacheTest {
 
 	private static final String PLANTED_AS_OF = "2026-01-01T00:00:00.000000Z";
@@ -346,15 +351,22 @@ class BalanceCacheTest {
 	}
 
 	@Test
-	void aSubCentCachedValueIsA500OnTheHitPath() throws Exception {
+	void aSubCentCachedValueIsA500OnTheHitPath(CapturedOutput output) throws Exception {
 		long d = this.harness.createAccount("CUSTOMER");
 		plant(d, "1.2345");
+		int start = output.getOut().length();
 		double hits = reads("hit");
 
 		HttpResponse<byte[]> response = get(d);
 		assertThat(reads("hit") - hits).as("read{hit}").isEqualTo(1);
 		assertThat(response.statusCode()).as("never a rounded number: %s", text(response)).isEqualTo(500);
 		assertThat(text(response)).doesNotContain("1.2345", "1.23");
+		// D-157: the line names the cache, so a bad cached value doesn't read as ledger corruption.
+		assertThat(LogLines.errors(output.getOut().substring(start))).singleElement().satisfies((line) -> {
+			assertThat(LogLines.text(line, "event")).isEqualTo("stored_amount_unrepresentable");
+			assertThat(line.get("account_id").longValue()).isEqualTo(d);
+			assertThat(LogLines.text(line, "source")).isEqualTo("cache");
+		});
 	}
 
 	// (h) Correctness under real interleavings; no timing assertions. stale_token is report-only: it

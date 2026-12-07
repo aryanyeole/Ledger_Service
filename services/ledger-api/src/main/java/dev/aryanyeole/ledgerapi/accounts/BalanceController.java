@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 import dev.aryanyeole.ledgerapi.api.ApiException;
 import dev.aryanyeole.ledgerapi.api.ProblemCode;
 import dev.aryanyeole.ledgerapi.money.Money;
+import dev.aryanyeole.ledgerapi.money.StoredAmountUnrepresentableException.Source;
 
 // GET /v1/accounts/{id}/balance (spec §7, D-056), on its own so the balance cache is reachable from
 // nothing else: this class holds no WriteTransactions and no write path (D-142, D-151). With the cache
@@ -48,11 +49,11 @@ class BalanceController {
 		BalanceCache.Lookup lookup = this.cache.read(id);
 		return switch (lookup.result()) {
 			case HIT -> cached("hit",
-					new BalanceResponse(id, new Money(lookup.entry().balance()), lookup.entry().asOf()));
+					new BalanceResponse(id, Money.stored(id, lookup.entry().balance(), Source.CACHE), lookup.entry().asOf()));
 			case BYPASS -> cached("bypass", fromDatabase(id));
 			case MISS, UNPARSEABLE -> {
 				AccountRepository.Balance row = this.accounts.balance(id).orElseThrow(BalanceController::notFound);
-				BalanceResponse response = new BalanceResponse(id, new Money(row.balance()), row.asOf());
+				BalanceResponse response = new BalanceResponse(id, Money.stored(id, row.balance()), row.asOf());
 				this.cache.populate(id, lookup.token(), row.balance(), row.asOf());
 				yield cached("miss", response);
 			}
@@ -61,7 +62,7 @@ class BalanceController {
 
 	private BalanceResponse fromDatabase(long id) {
 		AccountRepository.Balance row = this.accounts.balance(id).orElseThrow(BalanceController::notFound);
-		return new BalanceResponse(id, new Money(row.balance()), row.asOf());
+		return new BalanceResponse(id, Money.stored(id, row.balance()), row.asOf());
 	}
 
 	private static ResponseEntity<BalanceResponse> cached(String result, BalanceResponse body) {

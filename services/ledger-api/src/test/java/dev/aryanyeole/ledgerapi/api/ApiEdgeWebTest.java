@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,10 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import tools.jackson.databind.JsonNode;
+
+import dev.aryanyeole.ledgerapi.LogLines;
 
 // Web slice for the API edge (M2 T1): API-key auth (D-049), problem+json errors, and the
 // correlation id. No database: these run without Testcontainers. Debug logging is on for
@@ -157,6 +162,34 @@ class ApiEdgeWebTest {
 			.andReturn();
 		assertThat(result.getResponse().getContentAsString()).as("500 body")
 			.doesNotContain(EdgeProbe.UNEXPECTED_MESSAGE, "IllegalStateException", "\tat ");
+	}
+
+	// D-157: the one ERROR line behind each 500.
+	@Test
+	void unexpectedFailureLogsOneErrorWithItsStackTrace(CapturedOutput output) throws Exception {
+		JsonNode line = errorLineOf500(output, "/v1/probe/unexpected");
+		assertThat(LogLines.text(line, "event")).isEqualTo("unhandled_exception");
+		assertThat(LogLines.text(line, "exception_class")).isEqualTo("java.lang.IllegalStateException");
+		assertThat(LogLines.text(line, "stack_trace")).contains(EdgeProbe.UNEXPECTED_MESSAGE, "\tat ");
+	}
+
+	@Test
+	void deadlockLogsOneErrorWithSqlStateAndStackTrace(CapturedOutput output) throws Exception {
+		JsonNode line = errorLineOf500(output, "/v1/probe/deadlock");
+		assertThat(LogLines.text(line, "event")).isEqualTo("deadlock_detected");
+		assertThat(LogLines.text(line, "sqlstate")).isEqualTo("40P01");
+		assertThat(LogLines.text(line, "stack_trace")).contains("CannotAcquireLockException", "\tat ");
+	}
+
+	private JsonNode errorLineOf500(CapturedOutput output, String path) throws Exception {
+		int start = output.getOut().length();
+		this.mvc.perform(authenticated(get(path)).header(CorrelationIdFilter.HEADER, "err-500"))
+			.andExpect(status().isInternalServerError())
+			.andExpect(jsonPath("$.code").value("internal_error"));
+		List<JsonNode> errors = LogLines.errors(output.getOut().substring(start));
+		assertThat(errors).as("ERROR lines for %s", path).hasSize(1);
+		assertThat(LogLines.text(errors.get(0), "correlation_id")).isEqualTo("err-500");
+		return errors.get(0);
 	}
 
 	// --- correlation id ---

@@ -15,8 +15,11 @@ import java.sql.ResultSet;
 import javax.sql.DataSource;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -32,6 +35,7 @@ import dev.aryanyeole.ledgerapi.api.ProblemCode;
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(properties = { EdgeProbe.API_KEYS_PROPERTY, "ledger.test.context=transactions-listing-subcent" })
 @AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
 class TransactionsListingSubCentTest {
 
 	@Autowired
@@ -41,7 +45,7 @@ class TransactionsListingSubCentTest {
 	DataSource dataSource;
 
 	@Test
-	void pageWithASubCentEntryIs500NotRounded() throws Exception {
+	void pageWithASubCentEntryIs500NotRounded(CapturedOutput output) throws Exception {
 		long external = SystemAccountFixture.external(this.dataSource);
 		long customer = ApiTestClient.createAccount(this.mvc, "CUSTOMER");
 		try (Connection conn = LedgerTestSupport.connectApp(this.dataSource)) {
@@ -80,6 +84,7 @@ class TransactionsListingSubCentTest {
 			}
 		}
 
+		int start = output.getOut().length();
 		MvcResult result = this.mvc.perform(authenticated(get("/v1/transactions")).param("limit", "1"))
 			.andExpect(status().isInternalServerError())
 			.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
@@ -87,6 +92,16 @@ class TransactionsListingSubCentTest {
 			.andReturn();
 		assertThat(result.getResponse().getContentAsString()).as("500 body")
 			.doesNotContain("0.0050", "0.01", "Arithmetic", "Rounding");
+		// Entries are read in entry id order, so the EXTERNAL leg, inserted first, is the one named.
+		// D-157: one ERROR line naming the account, no stack trace.
+		assertThat(LogLines.errors(output.getOut().substring(start))).as("ERROR lines for the 500")
+			.singleElement()
+			.satisfies((line) -> {
+				assertThat(LogLines.text(line, "event")).isEqualTo("stored_amount_unrepresentable");
+				assertThat(line.get("account_id").longValue()).isEqualTo(external);
+				assertThat(LogLines.text(line, "source")).isEqualTo("db");
+				assertThat(line.has("stack_trace")).as("has a stack_trace").isFalse();
+			});
 	}
 
 }

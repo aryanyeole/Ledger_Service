@@ -12,18 +12,24 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.KafkaException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 
+import dev.aryanyeole.ledgerapi.api.CorrelationIdFilter;
 import dev.aryanyeole.ledgerapi.db.WriteTransactions;
+import dev.aryanyeole.ledgerapi.logging.LogEvent;
 import dev.aryanyeole.ledgerapi.outbox.OutboxEnvelope.Row;
 
 // The outbox relay (spec §6.3, D-008, D-079). One batch per call, in one write transaction:
 //   lock up to batch-size unpublished rows of this relay's topic, oldest id first, skipping rows
-//   another relay holds -> send every record -> wait for every ack -> fault hook (tests only) ->
-//   mark them published -> commit.
+//   another relay holds -> send every record -> wait for every ack -> log each record -> fault hook
+//   (tests only) -> mark them published -> commit.
 // This is the one sanctioned network call inside a DB transaction (CLAUDE.md invariant 5): the
 // row locks are what stop two relays from publishing the same row, so they must be held until the
 // row is marked. The producer's timeouts bound how long that can take while Kafka is down.
@@ -32,6 +38,8 @@ import dev.aryanyeole.ledgerapi.outbox.OutboxEnvelope.Row;
 // Rows are selected by published_at IS NULL, never by an id high-water mark: identity values
 // are assigned at insert, not at commit, so a later-committing row can have a lower id.
 public class OutboxRelay {
+
+	private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
 	// Only rows of the topic this relay's guard verified (D-079, D-080). Rows for any other topic
 	// are never published by this relay: they stay unpublished, and M6's per-topic outbox backlog
@@ -105,6 +113,7 @@ public class OutboxRelay {
 				sends.add(this.kafka.send(record(row)));
 			}
 			awaitAcks(sends);
+			logPublished(rows, sends);
 			this.faultHook.afterAcksBeforeMark(ids);
 			int marked = this.jdbc.sql(MARK_PUBLISHED).param((Object) ids.toArray(Long[]::new)).update();
 			if (marked != rows.size()) {
@@ -116,6 +125,26 @@ public class OutboxRelay {
 		// network calls, and its outcome never decides whether a batch runs (D-110).
 		this.dlqGuard.ensure();
 		return published;
+	}
+
+	// One line per acked record, so also for the first copies of a batch that then rolls back (D-156).
+	// Stdout only, not a network call (invariant 5). The relay's thread has no request: each line gets its
+	// own row's correlation id, and the id never outlives the line.
+	private static void logPublished(List<Row> rows, List<CompletableFuture<SendResult<String, String>>> sends) {
+		for (int i = 0; i < rows.size(); i++) {
+			Row row = rows.get(i);
+			RecordMetadata ack = sends.get(i).resultNow().getRecordMetadata();
+			try {
+				if (row.correlationId() != null) {
+					MDC.put(CorrelationIdFilter.MDC_KEY, row.correlationId());
+				}
+				LogEvent.OUTBOX_PUBLISHED.emit(log, "event_id", row.eventId().toString(), "event_type", row.eventType(),
+						"topic", ack.topic(), "partition", ack.partition(), "offset", ack.offset());
+			}
+			finally {
+				MDC.remove(CorrelationIdFilter.MDC_KEY);
+			}
+		}
 	}
 
 	private static ProducerRecord<String, String> record(Row row) {

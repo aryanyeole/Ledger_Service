@@ -11,6 +11,9 @@ public final class DbErrors {
 	/** lock_not_available: lock_timeout expired (D-050). */
 	public static final String LOCK_NOT_AVAILABLE = "55P03";
 
+	/** deadlock_detected: the lock order is broken (D-007, D-050). */
+	public static final String DEADLOCK_DETECTED = "40P01";
+
 	private DbErrors() {
 	}
 
