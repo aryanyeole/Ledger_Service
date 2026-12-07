@@ -164,12 +164,14 @@ async def _process(record, *, conn, kafka, config: Config, fault_id, skip_id) ->
     if row["status"] != "AUTHORIZED" or event.payment_id == skip_id:
         await kafka.commit({tp: record.offset + 1})
         return
+    position = events.RecordPosition(record.topic, record.partition, record.offset)
     decision = await processor.call(
         event.payment_id,
         event.amount,
         1,
         timeout_ms=config.processor_timeout_ms,
         outage=config.processor_outage,
+        position=position,
         correlation_id=event.correlation_id,
     )
     transaction_id, lock_wait_ms = await _effect(conn, config, event, decision, row)
@@ -182,6 +184,7 @@ async def _process(record, *, conn, kafka, config: Config, fault_id, skip_id) ->
         transaction_id=transaction_id,
         lock_wait_ms=lock_wait_ms,
         correlation_id=event.correlation_id,
+        **position._asdict(),
     )
     if event.payment_id == fault_id:
         events.emit(

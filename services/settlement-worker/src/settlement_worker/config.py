@@ -1,5 +1,5 @@
 """The worker's configuration, from the environment (D-081, D-085, D-091, D-108, D-109, D-111, D-112, D-113,
-D-114, D-125, D-129, D-137, D-144, D-148, D-152).
+D-114, D-125, D-129, D-137, D-144, D-148, D-152, D-159).
 
 Names follow .env.example where it has them. Anything invalid is a ConfigError, and the worker
 refuses to start (exit 2). The password is never part of an error message or the repr.
@@ -22,12 +22,16 @@ FAIL_OFFSET_COMMIT = "FAIL_OFFSET_COMMIT"
 # A crash after the settle transaction commits and before the balance invalidation (D-148), whether or not
 # Redis is configured: it marks the place, not the call (D-152).
 AFTER_DB_BEFORE_INVALIDATION = "AFTER_DB_BEFORE_INVALIDATION"
+# Not an os._exit: the consumer loop raises CancelledError before it processes the payment's record, so the
+# exception escapes consumer.run() and reaches the entrypoint's guard (D-159).
+ESCAPE_RUN = "ESCAPE_RUN"
 FAULT_POINTS = (
     AFTER_PROCESSOR_BEFORE_DB,
     AFTER_DB_BEFORE_OFFSET,
     RAISE_BEFORE_COMMIT,
     FAIL_OFFSET_COMMIT,
     AFTER_DB_BEFORE_INVALIDATION,
+    ESCAPE_RUN,
 )
 
 # worker_started.balance_invalidation (D-152).

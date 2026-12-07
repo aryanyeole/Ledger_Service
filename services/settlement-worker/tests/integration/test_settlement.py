@@ -104,14 +104,23 @@ def _authorize(api, amount, *, correlation_id=None):
     return customer, merchant, payment_id
 
 
+# The consumed record's, with a topic other than the one the result event goes to.
+POSITION = events.RecordPosition("consumed.topic", 2, 41)
+
+
 async def _handle(conn, raw):
     event = envelope.parse(raw)
     decision = processor.decide(event.amount)  # the pure decision (D-112); these cases test settlement.handle
-    return await settlement.handle(conn, event, decision, consumer_group=GROUP, topic=TOPIC, lock_timeout=LOCK_TIMEOUT)
+    return await settlement.handle(
+        conn, event, decision, consumer_group=GROUP, topic=TOPIC, lock_timeout=LOCK_TIMEOUT, position=POSITION
+    )
 
 
 def _events(logs, name):
-    return [entry for entry in logs if entry["event"] == name]
+    """The event's lines; each result event carries the consumed record's coordinates (D-159)."""
+    found = [entry for entry in logs if entry["event"] == name]
+    assert all((e["topic"], e["partition"], e["offset"]) == POSITION for e in found), found
+    return found
 
 
 def test_settle_posts_once_in_one_transaction(ledger_api, app_db, worker_db):

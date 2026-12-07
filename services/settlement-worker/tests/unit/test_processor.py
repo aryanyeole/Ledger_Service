@@ -14,11 +14,15 @@ from settlement_worker import events
 from settlement_worker.processor import Decision, ProcessorUnavailable, call, decide
 
 PAYMENT_ID = uuid.UUID("5b01a9e5-32ce-4c82-90b0-ac8c5143460c")
+POSITION = events.RecordPosition("ledger.payments.v1", 2, 41)
 
 
 def _call(amount: str, attempt: int, *, timeout_ms: int = 2000, outage: bool = False, correlation_id=None):
     return asyncio.run(
-        call(PAYMENT_ID, Decimal(amount), attempt, timeout_ms=timeout_ms, outage=outage, correlation_id=correlation_id)
+        call(
+            PAYMENT_ID, Decimal(amount), attempt, timeout_ms=timeout_ms, outage=outage, position=POSITION,
+            correlation_id=correlation_id,
+        )
     )
 
 
@@ -55,6 +59,9 @@ def test_each_call_is_logged():
             "payment_id": str(PAYMENT_ID),
             "decision": "DECLINED",
             "attempt": 1,
+            "topic": "ledger.payments.v1",
+            "partition": 2,
+            "offset": 41,
             "correlation_id": "c-1",
         }
     ]
@@ -87,7 +94,9 @@ def test_cents_92_logs_before_it_sleeps():
     does), the call has still logged its decision."""
 
     async def cancelled_mid_sleep():
-        task = asyncio.create_task(call(PAYMENT_ID, Decimal("10.92"), 1, timeout_ms=10_000, outage=False))
+        task = asyncio.create_task(
+            call(PAYMENT_ID, Decimal("10.92"), 1, timeout_ms=10_000, outage=False, position=POSITION)
+        )
         await asyncio.sleep(0.05)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

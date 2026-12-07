@@ -580,7 +580,7 @@ def test_a_failed_invalidation_still_commits_the_offset_with_no_retry_or_dead_le
     assert result is consumer.Step.OK
     assert seq.calls == [("eval-failed",), ("commit", {1: 13})]
     assert [e["event"] for e in logs] == ["processor_called", "cache_invalidation_failed"]
-    assert (logs[1]["payment_id"], logs[1]["error_class"]) == (PAYMENT, "OSError")
+    assert (logs[1]["payment_id"], logs[1]["exception_class"]) == (PAYMENT, "builtins.OSError")
 
 
 # D-152: after_commit never raises, even when its own logging does; otherwise the record would be Unclassified,

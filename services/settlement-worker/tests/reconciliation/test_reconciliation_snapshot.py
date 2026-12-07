@@ -205,18 +205,18 @@ class Load:
 @dataclass(frozen=True)
 class Run:
     completed: dict
-    drifts: list  # the drift_detected lines emitted just before it
+    drifts: list  # its drift_detected lines, by run_id
 
 
 class LogTail:
     """The worker's complete JSON lines, read incrementally from where the last read stopped, with
-    each reconciliation_completed paired with the drift_detected lines just before it (one reconciler
-    task emits them; drift_detected carries no run_id)."""
+    each reconciliation_completed paired with the drift_detected lines that carry its run_id (written before
+    it)."""
 
     def __init__(self, path) -> None:
         self._path = path
         self._offset = 0
-        self._pending: list = []
+        self._drifts: dict[int, list[dict]] = {}
         self.retries: list[dict] = []
 
     def new_runs(self) -> list[Run]:
@@ -231,12 +231,9 @@ class LogTail:
                 continue
             line = json.loads(raw)
             if line["event"] == "drift_detected":
-                self._pending.append(line)
+                self._drifts.setdefault(line["run_id"], []).append(line)
             elif line["event"] == "reconciliation_completed":
-                runs.append(Run(line, self._pending))
-                self._pending = []
-            elif line["event"] == "reconciliation_failed":
-                self._pending = []
+                runs.append(Run(line, self._drifts.pop(line["run_id"], [])))
             elif line["event"] == "retry_scheduled":
                 self.retries.append(line)
         return runs
@@ -427,16 +424,12 @@ def loaded(relay_rs, request):
 
 
 def _all_runs(lines: list[dict]) -> list[Run]:
-    runs, pending = [], []
-    for line in lines:
-        if line["event"] == "drift_detected":
-            pending.append(line)
-        elif line["event"] == "reconciliation_completed":
-            runs.append(Run(line, pending))
-            pending = []
-        elif line["event"] == "reconciliation_failed":
-            pending = []
-    return runs
+    drifts = [e for e in lines if e["event"] == "drift_detected"]
+    return [
+        Run(e, [d for d in drifts if d["run_id"] == e["run_id"]])
+        for e in lines
+        if e["event"] == "reconciliation_completed"
+    ]
 
 
 def test_every_run_reports_no_drift_under_load(loaded):

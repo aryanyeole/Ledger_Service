@@ -66,5 +66,5 @@ def test_redis_stopped_is_failed_within_the_bound_and_raises_nothing():
         outcome, elapsed_ms = asyncio.run(main(server.url))
     print(f"INVALIDATION_REDIS_STOPPED outcome={outcome} elapsed_ms={elapsed_ms}")
     assert outcome.result == "failed"
-    assert outcome.error_class is not None
+    assert outcome.exception_class is not None
     assert elapsed_ms < balance_cache.INVALIDATION_BOUND_MS + 800, elapsed_ms

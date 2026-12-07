@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 from support import stack
-from support.worker_process import start_worker
+from support.worker_process import GIT_SHA, start_worker
 
 TESTS = Path(__file__).resolve().parents[1]
 
@@ -103,7 +103,7 @@ def test_role_refusal_opens_no_metrics_port(migrated_db):
     result = subprocess.run(
         [sys.executable, "-m", "support.wrong_role_worker"],
         cwd=TESTS,
-        env=env,
+        env={**env, "GIT_SHA": GIT_SHA},
         capture_output=True,
         text=True,
         timeout=60,

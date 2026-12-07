@@ -1,6 +1,6 @@
 # Log contract
 
-The shared log format of ledger-api and the settlement worker (D-156, D-157; worker events D-090). Every line a service writes to stdout is one flat JSON object. Key names are the worker's, and D-090 forbids renaming them. Adding keys is allowed.
+The shared log format of ledger-api and the settlement worker (D-156, D-157, D-159; worker events D-090). Every line a service writes to stdout is one flat JSON object. Key names are the worker's, and D-090 forbids renaming them (D-177 is the one exception). Adding keys is allowed.
 
 ## Every line
 
@@ -18,7 +18,7 @@ The shared log format of ledger-api and the settlement worker (D-156, D-157; wor
 | Key | When |
 |---|---|
 | `message`, `logger` | Framework lines only (`event` is null). In ledger-api this includes its own older free-text log statements |
-| `stack_trace` | The line was logged with a throwable. One string |
+| `stack_trace` | The line was logged with a throwable; in the worker, only `worker_crashed`. One string |
 | Event fields | Event lines only: exactly the keys registered for that event, at the top level |
 
 ledger-api drops key-value pairs on framework lines and every MDC key except `correlation_id`. `logging.structured.json.*` has no effect.
@@ -36,11 +36,25 @@ Registered in `LogEvent`; `emit()` refuses any other key set.
 | `unhandled_exception` | error | `exception_class` | Any other exception behind a 500 from the catch-all handler. With stack trace |
 | `version_unknown` | warning | `reason` | Once at startup when `GIT_SHA` is `unset` or `invalid`. Never shows the value |
 
-`exception_class` is a Java class name. It isn't called `error_class` because in the worker's `retry_scheduled` and `reconciliation_failed` that key is the D-107 failure class (`Transient`, `Unclassified`, …).
 
 ## Worker events
 
-Registered in `services/settlement-worker/src/settlement_worker/events.py`.
+Registered in `services/settlement-worker/src/settlement_worker/events.py`; `emit()` refuses any other key set. The worker writes no framework lines to stdout. Added or changed for this contract:
+
+| Event | Level | Fields | Written |
+|---|---|---|---|
+| `processor_called`, `payment_settled`, `payment_released`, `duplicate_skipped`, `payment_not_authorized` | info | their own, plus `topic`, `partition`, `offset` | The coordinates are the consumed record's. The same three values on an `outbox_published` line name the relay's send of that copy |
+| `drift_detected` | error | its own, plus `run_id` | `run_id` is the same on the run's `reconciliation_completed`. It counts per process |
+| `reconciliation_lock_unavailable` | warning | `run_id`, `exception_class` | `exception_class` is null when the 1 s bypass skipped the attempt: no Redis call was made, so there is no exception |
+| `worker_crashed` | critical | `exception_class`, `error`, `stack_trace` | Last line before exit 1, when an exception other than `SystemExit` gets out of the worker (Ctrl+C included). `error` is one line, at most 1 KiB. The traceback is only in `stack_trace`, not on stderr |
+| `version_unknown` | warning | `reason` | Once, just before `worker_started`, when `GIT_SHA` is `unset` or `invalid`. A refused start doesn't write it: its only line is `config_invalid`, with version `"unknown"` |
+
+## `error_class` and `exception_class`
+
+- `exception_class` is an exception's fully qualified class name in either service: `java.lang.IllegalStateException`, `builtins.OSError`, `redis.exceptions.ConnectionError`.
+- `error_class` is a failure classification, in the worker only (D-177):
+  - the D-107 class (`Transient`, `Unclassified`, …) in `retry_scheduled` and `reconciliation_failed`;
+  - the D-111 dead-letter class (`InvalidEvent`, `UnknownPayment`, `EventMismatch` or `Unclassified`) in `message_dead_lettered`, equal to the `dlq.error_class` header and the `settlement_dead_letters_total` label.
 
 ## Never logged, at any level
 
@@ -61,8 +75,3 @@ INFO and above are the shipped levels.
 | `RequestResponseBodyMethodProcessor` | DEBUG, TRACE | The request body |
 | `HttpEntityMethodProcessor` | DEBUG, TRACE | The response body |
 | `HandlerMethod` | TRACE | The handler's arguments: the request body and the `Idempotency-Key` |
-
-## Worker gaps, closed in T2
-
-- No `version` key.
-- `timestamp` has variable width: Python's `isoformat()` leaves the fraction out when microseconds are 0 (`2026-12-06T10:11:12Z`). Fixed in T2 (D-159).

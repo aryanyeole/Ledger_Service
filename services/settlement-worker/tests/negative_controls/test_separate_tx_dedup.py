@@ -26,7 +26,7 @@ import pytest
 
 from support import hardware
 from support.stack import WORKER_PASSWORD
-from support.worker_process import start_worker, wait_quiescent
+from support.worker_process import GIT_SHA, start_worker, wait_quiescent
 
 from settlement_worker.config import FAULT_POINTS
 
@@ -295,7 +295,7 @@ def test_main_worker_rejects_the_naive_fault_point():
         WORKER_METRICS_PORT="0",
     )
     result = subprocess.run(
-        [sys.executable, "-m", "settlement_worker"], env=env, capture_output=True, text=True, timeout=60, check=False
+        [sys.executable, "-m", "settlement_worker"], env={**env, "GIT_SHA": GIT_SHA}, capture_output=True, text=True, timeout=60, check=False
     )
     assert result.returncode == 2, result
     lines = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
@@ -308,7 +308,7 @@ def test_naive_worker_refuses_redis_url():
     """It never invalidates balances, so a Redis URL would silently leave every settle stale (D-152)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "NAIVE_", "WORKER_", "REDIS_"))}
     env.update(SETTLEMENT_WORKER_PASSWORD=WORKER_PASSWORD, REDIS_URL="redis://127.0.0.1:6390", WORKER_METRICS_PORT="0")
-    result = subprocess.run(NAIVE, env=env, capture_output=True, text=True, timeout=60, check=False)
+    result = subprocess.run(NAIVE, env={**env, "GIT_SHA": GIT_SHA}, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 2, result
     lines = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
     assert [line["event"] for line in lines] == ["config_invalid"], lines
@@ -326,7 +326,7 @@ def test_naive_worker_rejects_main_fault_points(main_point):
         FAULT_PAYMENT_ID=str(uuid.uuid4()),
         WORKER_METRICS_PORT="0",
     )
-    result = subprocess.run(NAIVE, env=env, capture_output=True, text=True, timeout=60, check=False)
+    result = subprocess.run(NAIVE, env={**env, "GIT_SHA": GIT_SHA}, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 2, result
     lines = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
     assert [line["event"] for line in lines] == ["config_invalid"], lines

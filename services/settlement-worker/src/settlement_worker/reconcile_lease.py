@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from settlement_worker import redis_client
+from settlement_worker import events, redis_client
 
 LEASE_KEY = "ledger:v1:reconcile:lease"
 LEASE_BOUND_MS = redis_client.CONNECT_TIMEOUT_MS + redis_client.COMMAND_TIMEOUT_MS
@@ -30,15 +30,15 @@ BYPASS_MS = 1000
 ACQUIRED = "acquired"
 HELD = "held"
 UNAVAILABLE = "unavailable"
-BYPASS = "bypass"
 
 
 @dataclass(frozen=True)
 class Attempt:
-    """result is ACQUIRED, HELD or UNAVAILABLE; error_class names the exception, or BYPASS, for UNAVAILABLE."""
+    """result is ACQUIRED, HELD or UNAVAILABLE. exception_class names the exception for UNAVAILABLE; None there means
+    the bypass skipped the attempt (D-177)."""
 
     result: str
-    error_class: str | None = None
+    exception_class: str | None = None
 
 
 def lease_value() -> str:
@@ -62,12 +62,12 @@ class Lease:
     async def try_acquire(self) -> Attempt:
         now = self._clock()
         if self._bypass_until is not None and now < self._bypass_until:
-            return Attempt(UNAVAILABLE, BYPASS)
+            return Attempt(UNAVAILABLE)
         try:
             async with asyncio.timeout(LEASE_BOUND_MS / 1000):
                 written = await self._client.set(LEASE_KEY, lease_value(), nx=True, px=self._ttl_ms)
         except Exception as ex:  # noqa: BLE001 - every failure is "unavailable": the tick runs (fail open, D-144)
             self._bypass_until = self._clock() + BYPASS_MS * 1_000_000
-            return Attempt(UNAVAILABLE, type(ex).__name__)
+            return Attempt(UNAVAILABLE, events.exception_class(ex))
         self._bypass_until = None
         return Attempt(ACQUIRED) if written else Attempt(HELD)
