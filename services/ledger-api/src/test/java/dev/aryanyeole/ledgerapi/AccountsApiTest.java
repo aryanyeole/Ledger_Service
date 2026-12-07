@@ -20,10 +20,13 @@ import java.util.UUID;
 import javax.sql.DataSource;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -44,6 +47,7 @@ import dev.aryanyeole.ledgerapi.api.ProblemCode;
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(properties = EdgeProbe.API_KEYS_PROPERTY)
 @AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
 class AccountsApiTest {
 
 	private static final String APP = "ledger_api_app";
@@ -276,9 +280,10 @@ class AccountsApiTest {
 
 	// D-056: a stored balance with non-zero digits past 2 dp is a 500, never rounded.
 	@Test
-	void subCentBalanceIs500NotRounded() throws Exception {
+	void subCentBalanceIs500NotRounded(CapturedOutput output) throws Exception {
 		long id = createdAccountId("CUSTOMER");
 		LedgerTestSupport.directDeposit(this.dataSource, id, "0.0050");
+		int start = output.getOut().length();
 		MvcResult result = this.mvc.perform(authenticated(get("/v1/accounts/{id}/balance", id)))
 			.andExpect(status().isInternalServerError())
 			.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
@@ -286,6 +291,15 @@ class AccountsApiTest {
 			.andReturn();
 		assertThat(result.getResponse().getContentAsString()).as("500 body")
 			.doesNotContain("0.0050", "0.01", "0.00", "Arithmetic", "Rounding");
+		// D-157: one ERROR line naming the account, no stack trace.
+		assertThat(LogLines.errors(output.getOut().substring(start))).as("ERROR lines for the 500")
+			.singleElement()
+			.satisfies((line) -> {
+				assertThat(LogLines.text(line, "event")).isEqualTo("stored_amount_unrepresentable");
+				assertThat(line.get("account_id").longValue()).isEqualTo(id);
+				assertThat(LogLines.text(line, "source")).isEqualTo("db");
+				assertThat(line.has("stack_trace")).as("has a stack_trace").isFalse();
+			});
 	}
 
 	@Test

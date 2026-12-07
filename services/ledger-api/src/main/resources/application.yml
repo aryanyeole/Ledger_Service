@@ -1,6 +1,9 @@
 spring:
   application:
     name: ledger-api
+  main:
+    # Every stdout line is a JSON log line (D-156).
+    banner-mode: "off"
   datasource:
     # Host default; containers override with SPRING_DATASOURCE_URL (D-030).
     url: jdbc:postgresql://localhost:5433/ledger
@@ -61,6 +64,12 @@ ledger:
   redis:
     # redis://host[:port], database 0, no user info (D-137); checked at startup while a cache is on.
     url: ${REDIS_URL:redis://localhost:6379}
+
+logging:
+  structured:
+    format:
+      # The shared log contract (D-156, docs/observability/log-contract.md). Console only.
+      console: dev.aryanyeole.ledgerapi.logging.LogContractFormatter
 
 management:
   endpoints:

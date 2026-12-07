@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import org.slf4j.MDC;
 import org.springframework.boot.test.context.TestComponent;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -75,6 +76,11 @@ public final class EdgeProbe {
 		void dbFailure() {
 			throw new DataIntegrityViolationException("PreparedStatementCallback; SQL [" + SQL_TEXT + "]; " + SQL_MESSAGE,
 					new SQLException(SQL_MESSAGE, SQL_STATE));
+		}
+
+		@GetMapping("/deadlock")
+		void deadlock() {
+			throw new CannotAcquireLockException("deadlock probe", new SQLException("ERROR: deadlock detected", "40P01"));
 		}
 
 		@GetMapping("/unexpected")

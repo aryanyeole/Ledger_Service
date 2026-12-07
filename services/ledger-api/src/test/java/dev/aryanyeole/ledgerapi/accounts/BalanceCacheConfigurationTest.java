@@ -6,8 +6,14 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import javax.sql.DataSource;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -71,15 +77,25 @@ class BalanceCacheConfigurationTest {
 	}
 
 	@Test
-	void invalidationOffRemovesTheInvalidatorAndWarns(CapturedOutput output) {
+	void invalidationOffRemovesTheInvalidatorAndWarns() {
+		// The logger itself, not the console: an ApplicationContextRunner never sets up Boot's logging, so
+		// the console format depends on which test ran first in this JVM.
+		Logger logger = (Logger) LoggerFactory.getLogger(BalanceCacheConfiguration.class);
+		ListAppender<ILoggingEvent> lines = new ListAppender<>();
+		lines.start();
+		logger.addAppender(lines);
 		this.runner.withPropertyValues("ledger.cache.balance.enabled=true", "ledger.cache.balance.invalidation=false",
 				"ledger.cache.balance.ttl=1s")
 			.run((context) -> assertThat(context).hasNotFailed()
 				.hasSingleBean(BalanceCache.class)
 				.doesNotHaveBean(BalanceCacheInvalidator.class));
-		assertThat(output).contains("WARN")
-			.contains("Balance cache invalidation is OFF (ledger.cache.balance.invalidation=false)")
-			.contains("ttl=PT1S");
+		logger.detachAppender(lines);
+		assertThat(lines.list).singleElement().satisfies((line) -> {
+			assertThat(line.getLevel()).isEqualTo(Level.WARN);
+			assertThat(line.getFormattedMessage())
+				.contains("Balance cache invalidation is OFF (ledger.cache.balance.invalidation=false)")
+				.contains("ttl=PT1S");
+		});
 	}
 
 	@Test

@@ -127,6 +127,42 @@
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
 			</plugin>
+			<!-- The log version is per process (D-156), so each case of GIT_SHA is its own Surefire
+				execution. Configuration is per execution, not on the plugin, so neither inherits the other's. -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<executions>
+					<execution>
+						<id>default-test</id>
+						<configuration>
+							<environmentVariables>
+								<!-- LogContractTest.GIT_SHA -->
+								<GIT_SHA>0123456789abcdef0123456789abcdef01234567</GIT_SHA>
+							</environmentVariables>
+							<excludes>
+								<!-- Surefire's default exclude, which this list replaces. -->
+								<exclude>**/*$*</exclude>
+								<exclude>**/LogContractUnknownVersionTest.java</exclude>
+							</excludes>
+						</configuration>
+					</execution>
+					<!-- <test>, not <includes>: -Dtest=X would replace the includes and run X here as well. -->
+					<execution>
+						<id>log-version-unknown</id>
+						<phase>test</phase>
+						<goals>
+							<goal>test</goal>
+						</goals>
+						<configuration>
+							<environmentVariables>
+								<GIT_SHA></GIT_SHA>
+							</environmentVariables>
+							<test>LogContractUnknownVersionTest</test>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
 		</plugins>
 	</build>
 

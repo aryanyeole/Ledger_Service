@@ -21,6 +21,7 @@ import org.apache.kafka.common.header.Header;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -34,6 +35,8 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.kafka.KafkaContainer;
 
 import com.jayway.jsonpath.JsonPath;
+
+import tools.jackson.databind.JsonNode;
 
 import dev.aryanyeole.ledgerapi.api.CorrelationIdFilter;
 import dev.aryanyeole.ledgerapi.api.EdgeProbe;
@@ -226,9 +229,9 @@ class OutboxRelayTest {
 		// RelayTopicGuard's state isn't visible outside its package; ready() can't tell UNCHECKED
 		// from STOPPED and would check again.
 		String error = "Outbox relay stopped: topic " + topic + " has 1 partitions, expected 3";
-		List<String> errorLines = output.getAll().lines().filter((line) -> line.contains(error)).toList();
+		List<JsonNode> errorLines = LogLines.containing(output.getOut(), error);
 		assertThat(errorLines).as("ERROR lines naming %s", topic).hasSize(1);
-		assertThat(errorLines.get(0)).as("level of the stop line").contains("ERROR");
+		assertThat(LogLines.text(errorLines.get(0), "level")).as("level of the stop line").isEqualTo("error");
 		assertThat(firstTick).as("first tick").isZero();
 		assertThat(secondTick).as("second tick").isZero();
 		assertThat(this.relay.publishBatch()).as("the main relay ignores other topics' rows").isZero();
@@ -238,6 +241,51 @@ class OutboxRelayTest {
 			.allSatisfy((r) -> assertThat(r.publishedAt()).as("published_at").isNull());
 		assertThat(this.reader.readAll(topic)).as("records on %s", topic).isEmpty();
 		assertThat(this.reader.partitionCount(topic)).as("partitions of %s", topic).isEqualTo(1);
+	}
+
+	// D-156: the relay's thread has no request, so each outbox_published line carries its own row's
+	// correlation id and the thread carries none afterwards. partition and offset are the record's own.
+	@Test
+	void publishedLinesCarryTheirOwnRowsCorrelationIdAndNoneLeaks(CapturedOutput output) {
+		String key = "m6t1-" + UUID.randomUUID();
+		List<String> ids = List.of("m6t1-a-" + UUID.randomUUID(), "m6t1-b-" + UUID.randomUUID());
+		this.transactions.execute((status) -> {
+			for (String id : ids) {
+				this.outbox.append(this.paymentsProperties.topic(), key, "payment.authorized", Map.of(),
+						Map.of("correlation_id", id));
+			}
+			return null;
+		});
+		assertThat(this.relay.publishBatch()).as("both rows in one batch").isEqualTo(2);
+		// The same thread's next line, found by its own text: other threads may log in between.
+		String probe = "after-batch-" + UUID.randomUUID();
+		LoggerFactory.getLogger(OutboxRelayTest.class).info(probe);
+
+		List<OutboxRow> rows = rowsWithKey(key);
+		List<ConsumerRecord<String, String>> records = recordsWithKey(this.paymentsProperties.topic(), key);
+		assertThat(records).hasSize(2);
+		for (int i = 0; i < 2; i++) {
+			String eventId = rows.get(i).eventId().toString();
+			String correlationId = ids.get(i);
+			ConsumerRecord<String, String> record = records.get(i);
+			assertThat(record.value()).as("record %d is row %d", i, i).contains(eventId);
+			assertThat(LogLines.containing(output.getOut(), eventId)).as("lines for event %s", eventId)
+				.singleElement()
+				.satisfies((line) -> {
+					assertThat(LogLines.text(line, "event")).isEqualTo("outbox_published");
+					assertThat(LogLines.text(line, "level")).isEqualTo("info");
+					assertThat(LogLines.text(line, "event_id")).isEqualTo(eventId);
+					assertThat(LogLines.text(line, "correlation_id")).isEqualTo(correlationId);
+					assertThat(LogLines.text(line, "event_type")).isEqualTo("payment.authorized");
+					assertThat(LogLines.text(line, "topic")).isEqualTo(record.topic());
+					assertThat(line.get("partition").intValue()).isEqualTo(record.partition());
+					assertThat(line.get("offset").longValue()).isEqualTo(record.offset());
+				});
+		}
+		assertThat(LogLines.containing(output.getOut(), probe)).singleElement()
+			.satisfies((line) -> assertThat(LogLines.text(line, "correlation_id"))
+				.as("correlation_id on the relay's thread after the batch")
+				.isNull());
 	}
 
 	// --- the DLQ topic (D-110) ---
@@ -272,9 +320,10 @@ class OutboxRelayTest {
 			appendMain(key, 2);
 			assertThat(relay.publishBatch()).as("tick %d: main-topic rows published", tick).isEqualTo(2);
 		}
-		List<String> errors = linesContaining(output, "DLQ topic " + dlq + " does not match");
+		List<JsonNode> errors = LogLines.containing(output.getOut(), "DLQ topic " + dlq + " does not match");
 		assertThat(errors).as("ERROR lines naming %s", dlq).hasSize(1);
-		assertThat(errors.get(0)).contains("ERROR").contains("has 3 partitions, expected 1");
+		assertThat(LogLines.text(errors.get(0), "level")).isEqualTo("error");
+		assertThat(LogLines.text(errors.get(0), "message")).contains("has 3 partitions, expected 1");
 		assertThat(this.reader.partitionCount(dlq)).as("never altered").isEqualTo(3);
 		assertThat(recordsWithKey(this.paymentsProperties.topic(), key)).hasSize(6);
 	}
@@ -294,9 +343,10 @@ class OutboxRelayTest {
 			appendMain(key, 1);
 			assertThat(relay.publishBatch()).as("tick %d: main-topic rows published", tick).isEqualTo(1);
 		}
-		List<String> errors = linesContaining(output, "DLQ topic " + dlq + " does not match");
+		List<JsonNode> errors = LogLines.containing(output.getOut(), "DLQ topic " + dlq + " does not match");
 		assertThat(errors).as("ERROR lines naming %s", dlq).hasSize(1);
-		assertThat(errors.get(0)).contains("ERROR").contains("retention.ms=" + retentionBefore + ", expected -1");
+		assertThat(LogLines.text(errors.get(0), "level")).isEqualTo("error");
+		assertThat(LogLines.text(errors.get(0), "message")).contains("retention.ms=" + retentionBefore + ", expected -1");
 		assertThat(this.reader.config(dlq, "retention.ms")).as("retention.ms afterwards").isEqualTo(retentionBefore);
 	}
 
@@ -325,10 +375,13 @@ class OutboxRelayTest {
 			appendMain(key, 1);
 			assertThat(relay.publishBatch()).as("tick %d: main-topic rows published", tick).isEqualTo(1);
 		}
-		List<String> warnings = linesContaining(output, "DLQ topic check for " + dlq + " failed");
+		List<JsonNode> warnings = LogLines.containing(output.getOut(), "DLQ topic check for " + dlq + " failed");
 		assertThat(warnings).as("one WARN per tick (still UNCHECKED)").hasSize(3);
-		assertThat(warnings).allSatisfy((line) -> assertThat(line).contains("WARN").contains("InvalidTopicException"));
-		assertThat(linesContaining(output, "DLQ topic " + dlq + " does not match")).as("never MISMATCHED").isEmpty();
+		assertThat(warnings).allSatisfy((line) -> {
+			assertThat(LogLines.text(line, "level")).isEqualTo("warning");
+			assertThat(LogLines.text(line, "message")).contains("InvalidTopicException");
+		});
+		assertThat(LogLines.containing(output.getOut(), "DLQ topic " + dlq + " does not match")).as("never MISMATCHED").isEmpty();
 		assertThat(recordsWithKey(this.paymentsProperties.topic(), key)).hasSize(3);
 	}
 
@@ -346,10 +399,6 @@ class OutboxRelayTest {
 			}
 			return null;
 		});
-	}
-
-	private static List<String> linesContaining(CapturedOutput output, String text) {
-		return output.getAll().lines().filter((line) -> line.contains(text)).toList();
 	}
 
 	private List<OutboxRow> rowsWithKey(String key) {
