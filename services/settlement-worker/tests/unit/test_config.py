@@ -10,6 +10,7 @@ from datetime import timedelta
 import pytest
 import structlog
 from structlog.testing import capture_logs
+from support.worker_process import GIT_SHA
 
 from settlement_worker import consumer
 from settlement_worker.config import Config, ConfigError, redis_address
@@ -72,7 +73,7 @@ def test_invalid(overrides, message):
 def test_invalid_fault_config_exits_2(overrides):
     env = {k: v for k, v in os.environ.items() if not k.startswith("FAULT_")}
     env.update(_env(WORKER_METRICS_PORT="0", **overrides))
-    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env=env, timeout=30)
+    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
     assert result.returncode == 2, result.stdout + result.stderr
     assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["config_invalid"]
 
@@ -180,7 +181,7 @@ def test_invalid_metrics_config_exits_2(variable, value):
         Config.from_env(_env(**{variable: value}))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "WORKER_"))}
     env.update(_env(**{"WORKER_METRICS_PORT": "0", variable: value}))
-    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env=env, timeout=30)
+    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
     assert result.returncode == 2, result.stdout + result.stderr
     lines = [json.loads(line) for line in result.stdout.splitlines()]
     assert [line["event"] for line in lines] == ["config_invalid"], lines
@@ -236,7 +237,7 @@ def test_invalid_processor_config(overrides, message):
 def test_invalid_processor_timeout_exits_2():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "FAKE_", "WORKER_"))}
     env.update(_env(WORKER_METRICS_PORT="0", WORKER_PROCESSOR_TIMEOUT_MS="0"))
-    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env=env, timeout=30)
+    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
     assert result.returncode == 2, result.stdout + result.stderr
     assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["config_invalid"]
 
@@ -296,7 +297,7 @@ def test_invalid_reconcile_config(overrides, message):
 def test_invalid_reconcile_interval_exits_2():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "FAKE_", "WORKER_", "RECONCILE_"))}
     env.update(_env(WORKER_METRICS_PORT="0", RECONCILE_INTERVAL_MS="99"))
-    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env=env, timeout=30)
+    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
     assert result.returncode == 2, result.stdout + result.stderr
     lines = [json.loads(line) for line in result.stdout.splitlines()]
     assert [line["event"] for line in lines] == ["config_invalid"], lines
@@ -326,7 +327,7 @@ def test_invalid_balance_invalidation_is_refused(raw):
 def test_invalid_balance_invalidation_exits_2():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "FAKE_", "WORKER_", "REDIS_"))}
     env.update(_env(WORKER_METRICS_PORT="0", WORKER_BALANCE_INVALIDATION="yes"))
-    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env=env, timeout=30)
+    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
     assert result.returncode == 2, result.stdout + result.stderr
     lines = [json.loads(line) for line in result.stdout.splitlines()]
     assert [line["event"] for line in lines] == ["config_invalid"], lines
@@ -422,7 +423,7 @@ def test_redis_url_message_never_echoes_user_info():
 def test_malformed_redis_url_exits_2():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "REDIS_"))}
     env.update(_env(WORKER_METRICS_PORT="0", REDIS_URL="redis://user:hunter2@localhost:6379"))
-    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env=env, timeout=30)
+    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
     assert result.returncode == 2, result.stdout + result.stderr
     lines = [json.loads(line) for line in result.stdout.splitlines()]
     assert [line["event"] for line in lines] == ["config_invalid"]
@@ -476,7 +477,7 @@ def test_the_lock_ttl_is_ignored_while_the_lease_is_inactive(overrides):
 def test_an_invalid_lock_ttl_exits_2():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "FAKE_", "WORKER_", "RECONCILE_", "REDIS_"))}
     env.update(_env(WORKER_METRICS_PORT="0", REDIS_URL="redis://localhost:6379", RECONCILE_INTERVAL_MS="1000"))
-    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env=env, timeout=30)
+    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
     assert result.returncode == 2, result.stdout + result.stderr
     lines = [json.loads(line) for line in result.stdout.splitlines()]
     assert [line["event"] for line in lines] == ["config_invalid"], lines

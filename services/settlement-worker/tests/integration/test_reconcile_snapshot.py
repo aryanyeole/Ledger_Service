@@ -18,7 +18,7 @@ from structlog.testing import capture_logs
 from support import stack
 from support.outbox_events import authorized_event
 
-from settlement_worker import envelope, processor, reconcile, settlement
+from settlement_worker import envelope, events, processor, reconcile, settlement
 from settlement_worker.config import Config
 from settlement_worker.metrics import ReconcileMetrics
 
@@ -57,7 +57,7 @@ async def _settle(app, worker, payment_id) -> None:
     event = envelope.parse(await authorized_event(app, payment_id))
     await settlement.handle(
         worker, event, processor.Decision.APPROVED, consumer_group="t11-reconcile",
-        topic=stack.TOPIC, lock_timeout=timedelta(seconds=5),
+        topic=stack.TOPIC, lock_timeout=timedelta(seconds=5), position=events.RecordPosition(stack.TOPIC, 0, 0),
     )
 
 

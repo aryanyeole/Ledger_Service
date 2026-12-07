@@ -239,7 +239,7 @@ class Reconciler:
             if attempt.result == reconcile_lease.UNAVAILABLE:
                 events.emit(
                     log, events.RECONCILIATION_LOCK_UNAVAILABLE, level="warning", run_id=run_id,
-                    error_class=attempt.error_class, correlation_id=None,
+                    exception_class=attempt.exception_class, correlation_id=None,
                 )
         started = time.monotonic_ns()
         try:
@@ -279,6 +279,7 @@ class Reconciler:
                 log,
                 events.DRIFT_DETECTED,
                 level="error",
+                run_id=run_id,
                 account_id=drift.account_id,
                 account_type=drift.account_type,
                 balance=money4(drift.balance),

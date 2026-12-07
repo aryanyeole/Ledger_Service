@@ -87,11 +87,11 @@ def test_sent_is_one_eval_with_a_fresh_canonical_token():
 @pytest.mark.parametrize(
     "error, name",
     [
-        (redis.exceptions.ConnectionError("refused"), "ConnectionError"),
-        (redis.exceptions.TimeoutError("slow"), "TimeoutError"),
-        (OSError("unreachable"), "OSError"),
-        (TimeoutError("socket"), "TimeoutError"),
-        (RuntimeError("anything"), "RuntimeError"),
+        (redis.exceptions.ConnectionError("refused"), "redis.exceptions.ConnectionError"),
+        (redis.exceptions.TimeoutError("slow"), "redis.exceptions.TimeoutError"),
+        (OSError("unreachable"), "builtins.OSError"),
+        (TimeoutError("socket"), "builtins.TimeoutError"),
+        (RuntimeError("anything"), "builtins.RuntimeError"),
     ],
 )
 def test_a_raising_client_is_failed_without_raising(error, name):
@@ -105,7 +105,7 @@ def test_a_hanging_client_is_failed_at_the_bound():
     outcome = asyncio.run(balance_cache.invalidate(HangingClient(), [1, 2]))
     elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
     print(f"INVALIDATION_HANG elapsed_ms={elapsed_ms} bound_ms={balance_cache.INVALIDATION_BOUND_MS}")
-    assert outcome == balance_cache.Invalidation("failed", "TimeoutError")
+    assert outcome == balance_cache.Invalidation("failed", "builtins.TimeoutError")
     assert balance_cache.INVALIDATION_BOUND_MS <= elapsed_ms < balance_cache.INVALIDATION_BOUND_MS + 800
 
 
@@ -131,7 +131,7 @@ def test_after_commit_failed_is_counted_and_logged_without_keys_or_ids():
             "event": "cache_invalidation_failed",
             "log_level": "warning",
             "payment_id": PAYMENT,
-            "error_class": "OSError",
+            "exception_class": "builtins.OSError",
             "correlation_id": "corr-1",
         }
     ]
@@ -157,4 +157,6 @@ def test_after_commit_never_raises_when_the_counter_fails(monkeypatch):
     invalidator = balance_cache.BalanceInvalidator(RecordingClient(), 2, 3)
     with capture_logs() as logs:
         asyncio.run(invalidator.after_commit(Event()))
-    assert [(log["event"], log["error_class"]) for log in logs] == [("cache_invalidation_failed", "RuntimeError")]
+    assert [(log["event"], log["exception_class"]) for log in logs] == [
+        ("cache_invalidation_failed", "builtins.RuntimeError")
+    ]

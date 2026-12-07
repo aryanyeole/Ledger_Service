@@ -291,6 +291,11 @@ def test_a_replayed_dead_letter_settles_once_and_a_second_copy_is_deduplicated(f
     assert len(w.events("processor_called", payment_id=str(payment))) == 2
     assert len(w.events("payment_settled", payment_id=str(payment))) == 1
     assert len(w.events("duplicate_skipped", payment_id=str(payment))) == 1
+    # Each line carries its own copy's coordinates, as the broker acked them (D-159).
+    called = w.events("processor_called", payment_id=str(payment))
+    outcome = [w.events(name, payment_id=str(payment))[0] for name in ("payment_settled", "duplicate_skipped")]
+    for lines in (called, outcome):
+        assert [(e["topic"], e["partition"], e["offset"]) for e in lines] == [(TOPIC, *copy) for copy in copies], lines
     assert postings(fm, payment) == 1
     assert dedup_rows(fm, group, payment) == 1
     assert results(fm, payment) == 1

@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 
+from support.worker_process import GIT_SHA
+
 SCRIPT = """
 import os
 import structlog
@@ -23,6 +25,6 @@ os._exit(0)
 
 def test_line_survives_os_exit_on_a_pipe():
     env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
-    result = subprocess.run([sys.executable, "-c", SCRIPT], stdout=subprocess.PIPE, env=env, timeout=30)
+    result = subprocess.run([sys.executable, "-c", SCRIPT], stdout=subprocess.PIPE, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
     lines = result.stdout.decode().splitlines()
     assert [json.loads(line)["reason"] for line in lines] == ["probe"]

@@ -19,7 +19,7 @@ import pytest
 from prometheus_client import CollectorRegistry
 from structlog.testing import capture_logs
 
-from settlement_worker import reconcile, reconcile_lease
+from settlement_worker import events, reconcile, reconcile_lease
 from settlement_worker.config import Config
 from settlement_worker.metrics import ReconcileMetrics
 
@@ -81,7 +81,7 @@ def test_acquired_then_held_with_the_contract_set():
 @pytest.mark.parametrize("error", [ConnectionError("refused"), OSError("unreachable"), TimeoutError("slow")])
 def test_a_raising_client_is_unavailable_without_raising(error):
     lease = reconcile_lease.Lease(FakeRedis(error=error), 3000, clock=Clock())
-    assert _acquire(lease) == reconcile_lease.Attempt("unavailable", type(error).__name__)
+    assert _acquire(lease) == reconcile_lease.Attempt("unavailable", events.exception_class(error))
 
 
 def test_a_hanging_client_is_unavailable_at_the_bound():
@@ -89,18 +89,18 @@ def test_a_hanging_client_is_unavailable_at_the_bound():
     started = time.monotonic_ns()
     attempt = _acquire(lease)
     elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
-    assert attempt == reconcile_lease.Attempt("unavailable", "TimeoutError")
+    assert attempt == reconcile_lease.Attempt("unavailable", "builtins.TimeoutError")
     assert reconcile_lease.LEASE_BOUND_MS <= elapsed_ms < reconcile_lease.LEASE_BOUND_MS + 800, elapsed_ms
 
 
 def test_the_bypass_skips_redis_for_one_second_after_unavailable():
     client, clock = FakeRedis(error=ConnectionError("down")), Clock()
     lease = reconcile_lease.Lease(client, 3000, clock=clock)
-    assert _acquire(lease).error_class == "ConnectionError"
+    assert _acquire(lease).exception_class == "builtins.ConnectionError"
     assert len(client.calls) == 1
 
     clock.advance_ms(999)
-    assert _acquire(lease) == reconcile_lease.Attempt("unavailable", "bypass")
+    assert _acquire(lease) == reconcile_lease.Attempt("unavailable", None)
     assert len(client.calls) == 1, "no Redis call inside the bypass"
 
     client.error = None
@@ -172,7 +172,7 @@ def test_held_skips_the_tick_with_no_db_call(monkeypatch):
 
 
 def test_unavailable_runs_after_a_warning(monkeypatch):
-    lease = StubLease(reconcile_lease.Attempt("unavailable", "ConnectionError"))
+    lease = StubLease(reconcile_lease.Attempt("unavailable", "redis.exceptions.ConnectionError"))
     reconciler, registry, touched = _reconciler(monkeypatch, lease, db_allowed=True)
     with capture_logs() as logs:
         asyncio.run(reconciler.run_one())
@@ -180,7 +180,7 @@ def test_unavailable_runs_after_a_warning(monkeypatch):
         ("reconciliation_lock_unavailable", "warning"),
         ("reconciliation_completed", "info"),
     ]
-    assert (logs[0]["run_id"], logs[0]["error_class"]) == (1, "ConnectionError")
+    assert (logs[0]["run_id"], logs[0]["exception_class"]) == (1, "redis.exceptions.ConnectionError")
     assert touched == ["connect", "snapshot"]
     assert _runs(registry, "skipped") == 0
 

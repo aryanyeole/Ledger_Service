@@ -252,7 +252,7 @@ def test_redis_paused_while_settling(outage_cs):
             settles.append((cache_kit.timestamp(failed) - cache_kit.timestamp(called)).total_seconds() * 1000)
         print(f"REDIS_OUTAGE_WORKER paused invalidationMs={[round(d) for d in durations]} "
               f"settleMs={[round(s) for s in settles]} errorClasses="
-              f"{sorted({e['error_class'] for e in worker.events('cache_invalidation_failed')})}")
+              f"{sorted({e['exception_class'] for e in worker.events('cache_invalidation_failed')})}")
         bound = INVALIDATION_BOUND_MS + BOUND_SLACK_MS
         assert max(durations) < bound, f"an invalidation took {max(durations):.0f} ms (bound {bound} ms): {durations}"
 

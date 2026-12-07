@@ -27,6 +27,9 @@ from settlement_worker import envelope
 SESSION_TIMEOUT_MS = "3000"  # the test broker's group.min.session.timeout.ms is 1000 (D-085)
 HEARTBEAT_INTERVAL_MS = "1000"
 
+# The version on every log line of a worker the tests start (D-159); never the caller's own GIT_SHA.
+GIT_SHA = "0123456789abcdef0123456789abcdef01234567"
+
 
 class WorkerProcess:
     def __init__(self, process: subprocess.Popen, stdout_path: Path, stderr_path: Path, group: str) -> None:
@@ -97,14 +100,15 @@ def start_worker(
     fault_payment_id: uuid.UUID | None = None,
     command: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
+    git_sha: str | None = GIT_SHA,
 ) -> WorkerProcess:
     """command defaults to the real worker; the negative control passes its naive entrypoint (D-086).
-    FAULT_*, NAIVE_*, FAKE_* (D-112), RECONCILE_* (D-114) and REDIS_* (D-138) never leak in from the
-    caller's environment; a test sets them."""
+    FAULT_*, NAIVE_*, FAKE_* (D-112), RECONCILE_* (D-114), REDIS_* (D-138) and GIT_SHA (D-159) never leak
+    in from the caller's environment; a test sets them. git_sha=None starts the worker without one."""
     env = {
         k: v
         for k, v in os.environ.items()
-        if k != "PYTHONUNBUFFERED" and not k.startswith(("FAULT_", "NAIVE_", "FAKE_", "RECONCILE_", "REDIS_"))
+        if k not in ("PYTHONUNBUFFERED", "GIT_SHA") and not k.startswith(("FAULT_", "NAIVE_", "FAKE_", "RECONCILE_", "REDIS_"))
     }
     env.update(
         POSTGRES_HOST=database.host,
@@ -126,6 +130,8 @@ def start_worker(
         # Dead letters (D-111): the topic this stack's owner created (relay, or the failure_modes harness).
         WORKER_DLQ_TOPIC=DLQ_TOPIC,
     )
+    if git_sha is not None:
+        env["GIT_SHA"] = git_sha
     if fault_point is not None:
         env.update(FAULT_POINT=fault_point, FAULT_PAYMENT_ID=str(fault_payment_id))
     env.update(extra_env or {})

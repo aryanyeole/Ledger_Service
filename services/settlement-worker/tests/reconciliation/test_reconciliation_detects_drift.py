@@ -8,8 +8,7 @@ Global SUM != 0 can't be injected without bypassing P1, so it's left to the eval
 
 Each injection reads clock_timestamp() before (T_before) and after its commit (T_after), and every
 case waits for the first reconciliation_completed whose as_of is later than T_after: never a fixed
-sleep. drift_detected lines carry no run_id, so they belong to the run whose reconciliation_completed
-follows them in the log (one reconciler task emits them just before it). Gauges come from a real
+sleep. drift_detected lines are matched to their run by run_id (D-159). Gauges come from a real
 /metrics scrape, read as Decimal from the exposition text.
 
 The cases run in order on the one stack:
@@ -105,17 +104,14 @@ class Run:
 
 
 def _runs(w) -> list[Run]:
-    """Every completed run in log order, each with the drift_detected lines emitted just before it."""
-    runs, pending = [], {}
-    for line in w.lines():
-        if line["event"] == "drift_detected":
-            pending[line["account_id"]] = line
-        elif line["event"] == "reconciliation_completed":
-            runs.append(Run(line, pending))
-            pending = {}
-        elif line["event"] == "reconciliation_failed":
-            pending = {}
-    return runs
+    """Every completed run in log order, each with the drift_detected lines that carry its run_id."""
+    lines = w.lines()
+    drifts = [e for e in lines if e["event"] == "drift_detected"]
+    return [
+        Run(e, {d["account_id"]: d for d in drifts if d["run_id"] == e["run_id"]})
+        for e in lines
+        if e["event"] == "reconciliation_completed"
+    ]
 
 
 def _run_after(w, t_after: datetime) -> Run:

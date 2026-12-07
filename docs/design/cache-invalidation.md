@@ -388,7 +388,7 @@ In code (D-152): `settlement_worker/balance_cache.py` holds `INVALIDATE` (pinned
 `INVALIDATION_BOUND_MS` = connect 200 + command 100, never raising) and `BalanceInvalidator`, whose `after_commit`
 the consumer calls after `settlement.handle` returns a committed outcome. ESCROW's and PLATFORM_FEES' ids are read
 once at startup, only while invalidation is active, so no DB call sits between the commit and the offset commit. A
-failure emits `cache_invalidation_failed` (WARNING: `payment_id`, `correlation_id`, `error_class`) and counts
+failure emits `cache_invalidation_failed` (WARNING: `payment_id`, `correlation_id`, `exception_class`) and counts
 `settlement_balance_invalidations_total{result="failed"}`; a success counts `{result="sent"}`. `after_commit` catches
 everything, its own logging and metrics included, so nothing reaches the D-107 classifier. It runs only while
 `REDIS_URL` is set and `WORKER_BALANCE_INVALIDATION=1`; `worker_started.balance_invalidation` reports `on`, `off`
@@ -420,7 +420,9 @@ bounded by `LEASE_BOUND_MS` (connect 200 + command 100) and never raising. After
 1 s bypass (D-137) makes further attempts unavailable without a Redis call; it is the lease's alone (invalidations never
 consult it). The `Reconciler` tries the lease at the top of each tick, before any DB call for that run: held emits
 `reconciliation_skipped` (`run_id`, `lease_ttl_ms`, INFO) and counts `ledger_reconciliation_runs_total{result="skipped"}`
-with no DB call at all; unavailable emits `reconciliation_lock_unavailable` (`run_id`, `error_class`, WARNING) and runs.
+with no DB call at all; unavailable emits `reconciliation_lock_unavailable` (`run_id`, `exception_class`, WARNING) and runs.
+`exception_class` is the Redis failure's class, or null when the bypass skipped the attempt: no Redis call was made, so
+there is no exception (D-177).
 `RECONCILE_LOCK_TTL_MS` is read only while the lease is active (`REDIS_URL` and `RECONCILE_INTERVAL_MS` both set);
 `worker_started` reports `reconcile_lease` (`on` / `off`) and `reconcile_lock_ttl_ms` (null when off).
 

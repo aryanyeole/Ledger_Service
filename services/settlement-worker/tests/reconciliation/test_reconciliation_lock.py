@@ -125,9 +125,10 @@ def _runs(workers, start: datetime | None = None, end: datetime | None = None) -
 
 
 def _fail_open_report(workers, runs) -> list[tuple[int, int, str]]:
-    """(worker, run_id, error_class) for each fail-open run: report-only; a non-bypass class is a real Redis stall."""
+    """(worker, run_id, exception_class) for each fail-open run: report-only; None is a bypass (D-177), a class a real
+    Redis stall."""
     classes = {
-        (index, e["run_id"]): e["error_class"]
+        (index, e["run_id"]): e["exception_class"]
         for index, worker in enumerate(workers)
         for e in worker.events("reconciliation_lock_unavailable")
     }
@@ -301,8 +302,8 @@ def test_with_redis_stopped_every_worker_runs_then_spacing_returns(lock_rs):
         report = []
         for index, worker in enumerate(workers):
             unavailable = _events([worker], "reconciliation_lock_unavailable", stopped_at, ended_at)
-            bypass = [e for _i, e in unavailable if e["error_class"] == "bypass"]
-            real = [e for _i, e in unavailable if e["error_class"] != "bypass"]
+            bypass = [e for _i, e in unavailable if e["exception_class"] is None]
+            real = [e for _i, e in unavailable if e["exception_class"] is not None]
             runs = _events([worker], "reconciliation_completed", stopped_at, ended_at)
             report.append((index, len(real), len(bypass), len(runs)))
             assert runs, f"worker {index} didn't run with Redis stopped (fail open)"

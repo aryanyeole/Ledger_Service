@@ -113,9 +113,11 @@ async def handle(
     consumer_group: str,
     topic: str,
     lock_timeout: timedelta,
+    position: events.RecordPosition,
     before_commit: Callable[[], None] | None = None,
 ) -> Outcome:
-    """before_commit, when given, is called inside the transaction after the result outbox row
+    """topic is where the result event goes; position is the consumed record's, for the log events.
+    before_commit, when given, is called inside the transaction after the result outbox row
     (only on the path that posts): the RAISE_BEFORE_COMMIT fault (D-125) raises there, so the whole
     transaction, dedup row included, rolls back."""
     log = structlog.get_logger()
@@ -148,7 +150,12 @@ async def handle(
                 outcome =Outcome.SETTLED if decision is Decision.APPROVED else Outcome.RELEASED
 
     # Committed.
-    base = {"event_id": str(event.event_id), "payment_id": str(event.payment_id), "correlation_id": event.correlation_id}
+    base = {
+        "event_id": str(event.event_id),
+        "payment_id": str(event.payment_id),
+        "correlation_id": event.correlation_id,
+        **position._asdict(),
+    }
     if outcome is Outcome.DUPLICATE_SKIPPED:
         events.emit(log, events.DUPLICATE_SKIPPED, consumer_group=consumer_group, **base)
     elif outcome is Outcome.PAYMENT_NOT_AUTHORIZED:

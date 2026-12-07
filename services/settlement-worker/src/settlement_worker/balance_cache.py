@@ -7,7 +7,7 @@ token of customer, merchant, ESCROW and PLATFORM_FEES. It runs outside any DB tr
 by INVALIDATION_BOUND_MS and is never retried; there is no bypass (invalidations never honour one, D-137). Nothing it
 does can reach the D-107 classifier: invalidate() never raises, and BalanceInvalidator.after_commit catches
 everything, its own logging and metrics included, so a systematic bug can't turn every payment into retries and a
-dead letter. A failure is cache_invalidation_failed (payment_id, correlation_id, error_class; never keys, ids or
+dead letter. A failure is cache_invalidation_failed (payment_id, correlation_id, exception_class; never keys, ids or
 values) and settlement_balance_invalidations_total{result="failed"}; the stale value lives at most the API's value
 TTL (§5 row 5).
 """
@@ -41,10 +41,10 @@ FAILED = "failed"
 
 @dataclass(frozen=True)
 class Invalidation:
-    """result is SENT or FAILED; error_class names the exception for FAILED, else None."""
+    """result is SENT or FAILED; exception_class names the exception for FAILED, else None."""
 
     result: str
-    error_class: str | None = None
+    exception_class: str | None = None
 
 
 def keys(account_ids: Iterable[int]) -> list[str]:
@@ -65,7 +65,7 @@ async def invalidate(client, account_ids: Iterable[int]) -> Invalidation:
             await client.eval(INVALIDATE, len(script_keys), *script_keys, token)
         return Invalidation(SENT)
     except Exception as ex:  # noqa: BLE001 - every failure is a failed invalidation (D-135), never a record failure
-        return Invalidation(FAILED, type(ex).__name__)
+        return Invalidation(FAILED, events.exception_class(ex))
 
 
 class BalanceInvalidator:
@@ -87,27 +87,27 @@ class BalanceInvalidator:
                     (event.customer_account_id, event.merchant_account_id, self._escrow_id, self._fees_id),
                 )
             except Exception as ex:  # noqa: BLE001 - invalidate() never raises; this is belt and braces
-                outcome = Invalidation(FAILED, type(ex).__name__)
+                outcome = Invalidation(FAILED, events.exception_class(ex))
             metrics.BALANCE_INVALIDATIONS.labels(result=outcome.result).inc()
             counted = True
             if outcome.result == FAILED:
-                _failed_event(event, outcome.error_class)
+                _failed_event(event, outcome.exception_class)
         except Exception as ex:  # noqa: BLE001 - its own logging and metrics included
-            _best_effort_failure(event, type(ex).__name__, counted)
+            _best_effort_failure(event, events.exception_class(ex), counted)
 
 
-def _failed_event(event, error_class: str | None) -> None:
+def _failed_event(event, exception_class: str | None) -> None:
     events.emit(
         structlog.get_logger(),
         events.CACHE_INVALIDATION_FAILED,
         level="warning",
         payment_id=str(event.payment_id),
-        error_class=error_class,
+        exception_class=exception_class,
         correlation_id=event.correlation_id,
     )
 
 
-def _best_effort_failure(event, error_class: str, counted: bool) -> None:
+def _best_effort_failure(event, exception_class: str, counted: bool) -> None:
     """Counts {result="failed"} unless the outcome was already counted, and logs; each step swallows its own error."""
     if not counted:
         try:
@@ -115,6 +115,6 @@ def _best_effort_failure(event, error_class: str, counted: bool) -> None:
         except Exception:  # noqa: BLE001,S110 - nothing may escape after_commit
             pass
     try:
-        _failed_event(event, error_class)
+        _failed_event(event, exception_class)
     except Exception:  # noqa: BLE001,S110 - nothing may escape after_commit
         pass

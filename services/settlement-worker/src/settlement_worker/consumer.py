@@ -34,7 +34,8 @@ Faults (tests only), for FAULT_PAYMENT_ID only: at AFTER_PROCESSOR_BEFORE_DB / A
 (D-148, with or without Redis) / AFTER_DB_BEFORE_OFFSET log fault_injected, flush stdout and os._exit(86): no finally blocks, no LeaveGroup, no offset
 commit, exactly like a crash. RAISE_BEFORE_COMMIT logs fault_injected and raises a RuntimeError
 inside the settle transaction on every attempt (D-125). FAIL_OFFSET_COMMIT logs fault_injected and
-fails the first two offset commits of the payment's record (D-129).
+fails the first two offset commits of the payment's record (D-129). ESCAPE_RUN logs fault_injected and
+raises CancelledError from the loop before the record is processed, so it escapes run() (D-159).
 """
 
 import asyncio
@@ -51,7 +52,7 @@ import structlog
 from aiokafka import AIOKafkaConsumer, ConsumerRebalanceListener, TopicPartition
 from aiokafka.errors import KafkaError
 
-from settlement_worker import balance_cache, dead_letter, db, envelope, events, failures, metrics, processor
+from settlement_worker import balance_cache, dead_letter, db, envelope, events, failures, logging_setup, metrics, processor
 from settlement_worker import reconcile, reconcile_lease, redis_client, settlement
 from settlement_worker import dlq as dlq_module
 from settlement_worker.config import (
@@ -59,6 +60,7 @@ from settlement_worker.config import (
     AFTER_DB_BEFORE_OFFSET,
     INVALIDATION_OFF,
     AFTER_PROCESSOR_BEFORE_DB,
+    ESCAPE_RUN,
     FAIL_OFFSET_COMMIT,
     RAISE_BEFORE_COMMIT,
     Config,
@@ -105,6 +107,27 @@ def _fault(config: Config, point: str, event: AuthorizedEvent) -> None:
         )
         sys.stdout.flush()
         os._exit(EXIT_FAULT)
+
+
+def _escape_run(config: Config, record) -> None:
+    """The ESCAPE_RUN fault, for FAULT_PAYMENT_ID's payment.authorized record (D-159). Called outside _step, so
+    the D-107 classifier never sees the exception; nothing of the record is processed or committed."""
+    if config.fault_point != ESCAPE_RUN:
+        return
+    try:
+        event = classify(record)
+    except InvalidEvent:
+        return  # poison: _step dead-letters it
+    if not isinstance(event, AuthorizedEvent) or event.payment_id != config.fault_payment_id:
+        return
+    events.emit(
+        structlog.get_logger(),
+        events.FAULT_INJECTED,
+        point=ESCAPE_RUN,
+        payment_id=str(event.payment_id),
+        correlation_id=event.correlation_id,
+    )
+    raise asyncio.CancelledError(f"fault {ESCAPE_RUN} for payment {event.payment_id}")
 
 
 class OffsetCommitFailed(Exception):
@@ -204,7 +227,9 @@ def _raise_before_commit(config: Config, event: AuthorizedEvent):
     return fault
 
 
-async def _call_processor(event: AuthorizedEvent, attempt: int, config: Config) -> processor.Decision:
+async def _call_processor(
+    event: AuthorizedEvent, attempt: int, config: Config, position: events.RecordPosition
+) -> processor.Decision:
     """D-112: the processor call, outside any DB transaction, under WORKER_PROCESSOR_TIMEOUT_MS. Only
     this deadline's expiry becomes ProcessorTimeout (after processor_timeout); a TimeoutError the
     call raises itself stays what it is (wait_for couldn't tell the two apart)."""
@@ -217,6 +242,7 @@ async def _call_processor(event: AuthorizedEvent, attempt: int, config: Config) 
                 attempt,
                 timeout_ms=timeout_ms,
                 outage=config.processor_outage,
+                position=position,
                 correlation_id=event.correlation_id,
             )
     except TimeoutError as ex:
@@ -253,7 +279,8 @@ async def process_record(
     if isinstance(event, OwnResultEvent):
         await commits.commit(tp, record.offset)
         return
-    decision = await _call_processor(event, attempt, config)
+    position = events.RecordPosition(record.topic, record.partition, record.offset)
+    decision = await _call_processor(event, attempt, config, position)
     _fault(config, AFTER_PROCESSOR_BEFORE_DB, event)
     try:
         await settlement.handle(
@@ -263,6 +290,7 @@ async def process_record(
             consumer_group=config.consumer_group,
             topic=config.topic,
             lock_timeout=config.lock_timeout,
+            position=position,
             before_commit=_raise_before_commit(config, event),
         )
     except Exception as ex:  # noqa: BLE001 - only DB call sites wrap their timeouts (D-109)
@@ -625,6 +653,7 @@ async def _consume(
     paused_for_commit = False
     try:
         consumer.subscribe([config.topic], listener=_AssignmentLogger(state, commits.pending))
+        logging_setup.warn_if_version_unknown(log)
         announce_start(log, config)
         while not stop.is_set() and reason is None:
             if reconciler is not None and reconciler.refusal is not None:
@@ -660,6 +689,7 @@ async def _consume(
                 for record in records:
                     if stop.is_set():
                         break
+                    _escape_run(config, record)
                     result = await _step(
                         record, tp, session=session, consumer=consumer, config=config, state=state, commits=commits,
                         dlq=dlq, rng=rng, invalidator=invalidator,

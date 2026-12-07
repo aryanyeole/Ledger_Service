@@ -12,8 +12,9 @@ any DB transaction, under the consumer's deadline. Only its availability depends
   cents 92                attempts 1-2: logs processor_called, then answers after 2 x timeout_ms
                           (so the consumer's deadline expires first); 3+: answers at once;
   outage (FAKE_PROCESSOR_OUTAGE=1)  every call: ProcessorUnavailable.
-A call that never reaches the processor (91, outage) logs no processor_called. Tests reserve cents
-91 and 92 for the processor failure proofs (tests/unit/test_reserved_amounts.py). No state.
+A call that never reaches the processor (91, outage) logs no processor_called; position (the
+consumed record's, D-159) is only for that line. Tests reserve cents 91 and 92 for the processor
+failure proofs (tests/unit/test_reserved_amounts.py). No state.
 """
 
 import asyncio
@@ -60,6 +61,7 @@ async def call(
     *,
     timeout_ms: int,
     outage: bool,
+    position: events.RecordPosition,
     correlation_id: str | None = None,
 ) -> Decision:
     if attempt < 1:
@@ -77,6 +79,7 @@ async def call(
         decision=decision.value,
         attempt=attempt,
         correlation_id=correlation_id,
+        **position._asdict(),
     )
     if cents == SLOW_CENTS and attempt <= FAILING_ATTEMPTS:
         await asyncio.sleep(2 * timeout_ms / 1000)

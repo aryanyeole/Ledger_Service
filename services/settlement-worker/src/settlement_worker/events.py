@@ -2,11 +2,15 @@
 
 Every event name and its exact keys live here; emit() refuses anything else. Each event carries
 correlation_id (CLAUDE.md: logs are JSON and carry correlation_id): the message's, or null for
-worker-level events. Lines are written and flushed by logging_setup.LineWriter. M6 may add keys,
-but never rename one.
+worker-level events. Lines are written and flushed by logging_setup.LineWriter, which also adds the
+keys every line has (docs/observability/log-contract.md). M6 may add keys, but never rename one; D-177
+is the one exception.
+
+error_class is a failure classification: the D-107 class, or in message_dead_lettered the D-111
+dead-letter class. exception_class is an exception's fully qualified class name (D-177).
 """
 
-from typing import Any
+from typing import Any, NamedTuple
 
 FAULT_INJECTED = "fault_injected"
 PROCESSOR_CALLED = "processor_called"
@@ -18,7 +22,9 @@ WORKER_STARTED = "worker_started"
 PARTITIONS_ASSIGNED = "partitions_assigned"
 PROCESSING_FAILED = "processing_failed"
 WORKER_STOPPED = "worker_stopped"
+WORKER_CRASHED = "worker_crashed"
 CONFIG_INVALID = "config_invalid"
+VERSION_UNKNOWN = "version_unknown"
 METRICS_LISTENING = "metrics_listening"
 RETRY_SCHEDULED = "retry_scheduled"
 DB_RECONNECTED = "db_reconnected"
@@ -32,13 +38,25 @@ CACHE_INVALIDATION_FAILED = "cache_invalidation_failed"
 RECONCILIATION_SKIPPED = "reconciliation_skipped"
 RECONCILIATION_LOCK_UNAVAILABLE = "reconciliation_lock_unavailable"
 
+
+class RecordPosition(NamedTuple):
+    """Where the consumed record sits on Kafka. ledger-api's outbox_published names the same three values for
+    each copy it sent, so a worker line leads back to its relay line (D-156, D-159)."""
+
+    topic: str
+    partition: int
+    offset: int
+
+
+_POSITION = set(RecordPosition._fields)
+
 EVENT_KEYS: dict[str, frozenset[str]] = {
     FAULT_INJECTED: frozenset({"point", "payment_id", "correlation_id"}),
-    PROCESSOR_CALLED: frozenset({"payment_id", "decision", "attempt", "correlation_id"}),
-    DUPLICATE_SKIPPED: frozenset({"event_id", "payment_id", "consumer_group", "correlation_id"}),
-    PAYMENT_NOT_AUTHORIZED: frozenset({"event_id", "payment_id", "status", "correlation_id"}),
-    PAYMENT_SETTLED: frozenset({"event_id", "payment_id", "transaction_id", "lock_wait_ms", "correlation_id"}),
-    PAYMENT_RELEASED: frozenset({"event_id", "payment_id", "transaction_id", "lock_wait_ms", "correlation_id"}),
+    PROCESSOR_CALLED: frozenset({"payment_id", "decision", "attempt", "correlation_id"} | _POSITION),
+    DUPLICATE_SKIPPED: frozenset({"event_id", "payment_id", "consumer_group", "correlation_id"} | _POSITION),
+    PAYMENT_NOT_AUTHORIZED: frozenset({"event_id", "payment_id", "status", "correlation_id"} | _POSITION),
+    PAYMENT_SETTLED: frozenset({"event_id", "payment_id", "transaction_id", "lock_wait_ms", "correlation_id"} | _POSITION),
+    PAYMENT_RELEASED: frozenset({"event_id", "payment_id", "transaction_id", "lock_wait_ms", "correlation_id"} | _POSITION),
     WORKER_STARTED: frozenset(
         {
             "consumer_group",
@@ -54,7 +72,11 @@ EVENT_KEYS: dict[str, frozenset[str]] = {
     PARTITIONS_ASSIGNED: frozenset({"partitions", "correlation_id"}),
     PROCESSING_FAILED: frozenset({"topic", "partition", "offset", "error", "correlation_id"}),
     WORKER_STOPPED: frozenset({"reason", "correlation_id"}),
+    # The entrypoint's guard (D-159): the only event with a stack_trace.
+    WORKER_CRASHED: frozenset({"exception_class", "error", "stack_trace", "correlation_id"}),
     CONFIG_INVALID: frozenset({"error", "correlation_id"}),
+    # GIT_SHA is unset or invalid (D-156, D-159): never the value.
+    VERSION_UNKNOWN: frozenset({"reason", "correlation_id"}),
     METRICS_LISTENING: frozenset({"host", "port", "correlation_id"}),
     RETRY_SCHEDULED: frozenset(
         {"topic", "partition", "offset", "attempt", "delay_ms", "error_class", "sqlstate", "error", "correlation_id"}
@@ -72,18 +94,24 @@ EVENT_KEYS: dict[str, frozenset[str]] = {
          "duration_ms", "correlation_id"}
     ),
     DRIFT_DETECTED: frozenset(
-        {"account_id", "account_type", "balance", "entry_sum", "drift", "last_entry_id", "last_clean_as_of",
+        {"run_id", "account_id", "account_type", "balance", "entry_sum", "drift", "last_entry_id", "last_clean_as_of",
          "first_drift_as_of", "correlation_id"}
     ),
     RECONCILIATION_FAILED: frozenset({"run_id", "error_class", "error", "correlation_id"}),
     # Balance invalidation (D-142, D-152): never keys, account ids or values.
-    CACHE_INVALIDATION_FAILED: frozenset({"payment_id", "error_class", "correlation_id"}),
+    CACHE_INVALIDATION_FAILED: frozenset({"payment_id", "exception_class", "correlation_id"}),
     # Reconciliation lease (D-144): a skipped tick made no DB call; an unavailable lease runs anyway (fail open).
+    # exception_class is null when the 1 s bypass skipped the attempt: no Redis call, so no exception (D-177).
     RECONCILIATION_SKIPPED: frozenset({"run_id", "lease_ttl_ms", "correlation_id"}),
-    RECONCILIATION_LOCK_UNAVAILABLE: frozenset({"run_id", "error_class", "correlation_id"}),
+    RECONCILIATION_LOCK_UNAVAILABLE: frozenset({"run_id", "exception_class", "correlation_id"}),
 }
 
-LEVELS = frozenset({"info", "warning", "error"})
+LEVELS = frozenset({"info", "warning", "error", "critical"})
+
+
+def exception_class(ex: BaseException) -> str:
+    """Fully qualified, like ledger-api's Class.getName(): builtins.OSError, redis.exceptions.ConnectionError."""
+    return f"{type(ex).__module__}.{type(ex).__qualname__}"
 
 
 def emit(log: Any, name: str, *, level: str = "info", **fields: Any) -> None:
