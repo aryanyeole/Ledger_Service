@@ -36,6 +36,7 @@
 | BUG-017 | 2026-11-22 22:15 | M5 | The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup | none (component: cache benchmark runner, `scripts/bench-cache.ps1`) | fixed | ec2d53f (PR #87) |
 | BUG-018 | 2026-12-05 13:30 | M5 | The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role | none (component: cache benchmark, `infra/k6/cache-benchmark.js`) | fixed | 3bac53f (PR #89) |
 | BUG-019 | 2026-12-06 18:28 | M6 | A malformed X-Api-Key header line is logged verbatim by Tomcat, key included | D-049 (component: ledger-api) | fixed | 230b86f (PR #93) |
+| BUG-020 | 2026-12-07 13:25 | M6 | A worker that can't reach the broker at startup never closes its Kafka consumer, and aiokafka logs an error about it | none (component: settlement-worker) | open | |
 
 ---
 
@@ -1112,3 +1113,26 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - **A third path, at TRACE, is closed in the same PR.** With `org.apache.coyote` at TRACE, `Http11InputBuffer` logs the raw bytes it receives, valid requests included (`Received [GET /v1/transactions HTTP/1.1\r\nHost: localhost\r\nX-Api-Key : test-only-key-alpha…`). Found 2026-12-07 in a scratch run of the regression test at TRACE.
   - `org.springframework.web` at DEBUG or TRACE logs bodies, and at TRACE the `Idempotency-Key`, but not the API key. The shipped levels don't log any of it, so D-156's contract states it and there is no bug entry.
   - Tomcat's own message says later parse errors go to DEBUG. In the same run, a second malformed request (an illegal character in the query string) also got a 400 and was not logged.
+
+### BUG-020 — A worker that can't reach the broker at startup never closes its Kafka consumer, and aiokafka logs an error about it
+
+- **Found:** 2026-12-07 13:25 · M6 · Task T2b · branch `m6/t2b-worker-stdlib-logging` (the behaviour is on `main`: reproduced at `a9cc2c7`, 13:26)
+- **Status:** open
+- **Component:** settlement-worker (`consumer.py`, `_consume`)
+- **Property / invariant touched:** none of 1–7. The exit code (1) and `worker_stopped` (`broker_unavailable`) are right.
+- **Symptom:** besides aiokafka's connection error, a second error about the worker's own consumer. On `main` at `a9cc2c7`, on stderr:
+  ```
+  Unable connect to "127.0.0.1:9": [WinError 1225] The remote computer refused the network connection
+  Unclosed AIOKafkaConsumer
+  consumer: <aiokafka.consumer.consumer.AIOKafkaConsumer object at 0x00000269FDD2B770>
+  ```
+- **How detected:** the first run of `test_worker_stdlib_logging.py`, which puts library output on stdout (D-178) and expected one line from the `asyncio` logger: `assert 2 == 1`. Until then the line went to stderr, which no test of this path read.
+- **Reproduction:** start the worker with `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9` and a reachable database.
+- **Time to diagnose:**
+- **Root cause:**
+- **Why it wasn't caught earlier:**
+- **Fix:**
+- **Regression test:**
+- **Decision Log impact:**
+- **Summary (one sentence):**
+- **Notes:**

@@ -6,13 +6,12 @@ import json
 import signal
 
 import pytest
-import structlog
 
 from settlement_worker import consumer, worker
 
 
 @pytest.fixture
-def main_raising(monkeypatch, capsys):
+def main_raising(monkeypatch, capsys, restore_logging):
     """Runs main() with a consumer.run that raises ex; returns (result, its log lines). stderr stays empty."""
     monkeypatch.setenv("SETTLEMENT_WORKER_PASSWORD", "secret")
     for name in ("FAULT_POINT", "FAULT_PAYMENT_ID", "WORKER_STOP_ON_STDIN_EOF"):
@@ -34,7 +33,6 @@ def main_raising(monkeypatch, capsys):
 
     yield call
     signal.signal(signal.SIGTERM, sigterm)
-    structlog.reset_defaults()
 
 
 @pytest.mark.parametrize(

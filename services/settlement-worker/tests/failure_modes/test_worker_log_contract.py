@@ -37,7 +37,8 @@ def test_every_line_has_the_contract_keys(fm, git_sha, version):
         assert TIMESTAMP.fullmatch(line["timestamp"]), line
         assert line["level"] in ("info", "warning", "error", "critical"), line
         assert (line["service"], line["version"]) == ("settlement-worker", version), line
-        assert line["event"], line
+        if line["event"] is None:  # a library's line (D-178)
+            assert line["logger"] and "message" in line, line
 
     names = [line["event"] for line in lines]
     if git_sha is None:

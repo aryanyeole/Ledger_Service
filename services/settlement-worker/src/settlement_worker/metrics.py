@@ -5,8 +5,14 @@ metrics are module-level collectors on that registry: RETRIES (D-108), DEAD_LETT
 RECONCILE (D-116), BALANCE_INVALIDATIONS (D-152). The host and port reported are the ones the server actually bound
 (server_address), so port 0 works. Any OSError while binding, an unresolvable host included, is a
 MetricsBindError: the worker treats it as invalid configuration (exit 2).
+
+A failed request is logged, not printed to stderr as the standard library's server would (D-178): a client
+that disconnected at debug, anything else at warning with its stack trace. Only this server instance is
+changed.
 """
 
+import logging
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -70,6 +76,8 @@ class ReconcileMetrics:
 
 RECONCILE = ReconcileMetrics()
 
+_log = logging.getLogger(__name__)
+
 
 class MetricsBindError(RuntimeError):
     pass
@@ -93,9 +101,33 @@ class MetricsServer:
         self.server.server_close()
 
 
+def _request_failed(_request, client_address) -> None:
+    """socketserver's handle_error: an exception outside the WSGI app, while reading the request for example."""
+    if isinstance(sys.exception(), ConnectionError):
+        _log.debug("metrics client %s disconnected", client_address, exc_info=True)
+    else:
+        _log.warning("metrics request from %s failed", client_address, exc_info=True)
+
+
+def _logging_failures(app):
+    """The WSGI app, answering 500 to a failed scrape as wsgiref does, but without its traceback on stderr."""
+
+    def wrapped(environ, start_response):
+        try:
+            return app(environ, start_response)
+        except Exception:  # noqa: BLE001 - a collector that raised; the next scrape is served again
+            _log.warning("metrics request failed", exc_info=True)
+            start_response("500 Internal Server Error", [("Content-Type", "text/plain")])
+            return [b"metrics failed; see the worker's log\n"]
+
+    return wrapped
+
+
 def start(host: str, port: int) -> MetricsServer:
     try:
         server, _thread = start_http_server(port, addr=host)
     except OSError as ex:
         raise MetricsBindError(f"cannot serve metrics on {host}:{port}: {ex}") from ex
+    server.handle_error = _request_failed
+    server.set_app(_logging_failures(server.get_app()))
     return MetricsServer(server)

@@ -6,12 +6,29 @@ Postgres nor Kafka start no containers. Tests are synchronous and drive coroutin
 asyncio.run (no pytest-asyncio).
 """
 
+import logging
+import sys
+import threading
 from pathlib import Path
 
 import pytest
+import structlog
 
 from support import stack
 from support.api import ApiClient
+
+
+@pytest.fixture
+def restore_logging():
+    """For a test that calls logging_setup.configure() in pytest's own process: undoes its global hooks (D-178)."""
+    root, hooks = logging.getLogger(), (threading.excepthook, sys.unraisablehook)
+    handlers, level = list(root.handlers), root.level
+    yield
+    threading.excepthook, sys.unraisablehook = hooks
+    logging.captureWarnings(False)
+    root.handlers[:] = handlers
+    root.setLevel(level)
+    structlog.reset_defaults()
 
 
 @pytest.fixture(scope="session")
