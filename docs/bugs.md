@@ -36,7 +36,9 @@
 | BUG-017 | 2026-11-22 22:15 | M5 | The cache benchmark's mode-A validity rule invalidated a run for 13 API invalidation failures made during k6 setup | none (component: cache benchmark runner, `scripts/bench-cache.ps1`) | fixed | ec2d53f (PR #87) |
 | BUG-018 | 2026-12-05 13:30 | M5 | The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role | none (component: cache benchmark, `infra/k6/cache-benchmark.js`) | fixed | 3bac53f (PR #89) |
 | BUG-019 | 2026-12-06 18:28 | M6 | A malformed X-Api-Key header line is logged verbatim by Tomcat, key included | D-049 (component: ledger-api) | fixed | 230b86f (PR #93) |
-| BUG-020 | 2026-12-07 13:25 | M6 | A worker that can't reach the broker at startup never closes its Kafka consumer, and aiokafka logs an error about it | none (component: settlement-worker) | open | |
+| BUG-020 | 2026-12-07 13:25 | M6 | A worker that can't reach the broker at startup never closes its Kafka consumer, and aiokafka logs an error about it | none (component: settlement-worker) | fixed | bb5587e (PR #96) |
+| BUG-021 | 2026-12-07 14:16 | M6 | A running worker told to stop while the broker doesn't answer takes 40 s to exit | none (component: settlement-worker) | open | |
+| BUG-022 | 2026-12-07 14:15 | M6 | A malformed KAFKA_BOOTSTRAP_SERVERS crashes the worker with exit 1 instead of config_invalid, exit 2 | none (component: settlement-worker) | open | |
 
 ---
 
@@ -1117,7 +1119,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-020 — A worker that can't reach the broker at startup never closes its Kafka consumer, and aiokafka logs an error about it
 
 - **Found:** 2026-12-07 13:25 · M6 · Task T2b · branch `m6/t2b-worker-stdlib-logging` (the behaviour is on `main`: reproduced at `a9cc2c7`, 13:26)
-- **Status:** open
+- **Status:** fixed
 - **Component:** settlement-worker (`consumer.py`, `_consume`)
 - **Property / invariant touched:** none of 1–7. The exit code (1) and `worker_stopped` (`broker_unavailable`) are right.
 - **Symptom:** besides aiokafka's connection error, a second error about the worker's own consumer. On `main` at `a9cc2c7`, on stderr:
@@ -1128,6 +1130,60 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   ```
 - **How detected:** the first run of `test_worker_stdlib_logging.py`, which puts library output on stdout (D-178) and expected one line from the `asyncio` logger: `assert 2 == 1`. Until then the line went to stderr, which no test of this path read.
 - **Reproduction:** start the worker with `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9` and a reachable database.
+- **Time to diagnose:** about 1 min for the consumer (13:25 → reproduced on `main` at 13:26). The other leaks were found by the T2c audit, 14:15.
+- **Root cause:** `_consume` created the consumer and the DLQ producer and then started both in one `try`. Its `except KafkaError` stopped the producer and closed the DB connection, but never stopped the consumer, and nothing handled any other exception. `run()` had the same gap: until its `try` around `_consume`, each expected failure closed the DB connection by hand and an unexpected one closed nothing. Measured on `main` at `b70a579` with ResourceWarnings on:
+
+  | Startup exit | Left open |
+  |---|---|
+  | Unreachable broker | consumer |
+  | Broker lost between the producer's and the consumer's start | consumer, with its connection |
+  | Malformed `KAFKA_BOOTSTRAP_SERVERS` (`ValueError`) | consumer, DLQ producer, DB connection |
+  | Unexpected error in the system-account lookup | DB connection |
+  | Unexpected error after `/metrics` is up, before the consumer | DB connection, metrics server, Redis client |
+  | Unexpected error creating the DLQ producer | consumer, DB connection |
+  | Unreachable DB, refused role, metrics port in use | nothing |
+- **Why it wasn't caught earlier:** the tests of this path checked the exit code and the events, which were right. aiokafka's line went to stderr, and ResourceWarnings are off by default.
+- **Fix:** each resource is registered for release as soon as it exists (`contextlib.AsyncExitStack` in `run()` and `_consume`), so every exit after that releases it. Each close is limited to `CLOSE_TIMEOUT_SECONDS` (5); one that fails or runs out of time is logged and the rest still run. Commit `bb5587e` on `m6/t2c-bug-020-startup-cleanup` · PR #96.
+- **Regression test:** `tests/integration/test_startup_cleanup.py` (real worker processes with ResourceWarnings on), and `test_worker_stdlib_logging.py` without its BUG-020 filter. Red on `b70a579`'s code: 8 failed, 3 passed (the 3 exits that left nothing open). Green with the fix. `tests/unit/test_bounded_close.py` covers the time limit.
+- **Decision Log impact:** a row for the close timeout is proposed in the PR.
+- **Summary (one sentence):** A worker that failed during startup left its Kafka consumer, and on unexpected errors also its DB connection and other resources, unclosed; every startup exit now releases all of them within a time limit.
+- **Notes:** the audit also found BUG-021 and BUG-022.
+
+---
+
+### BUG-021 — A running worker told to stop while the broker doesn't answer takes 40 s to exit
+
+- **Found:** 2026-12-07 14:16 · M6 · Task T2c · branch `m6/t2c-bug-020-startup-cleanup` (the behaviour is on `main`: measured at `b70a579`)
+- **Status:** open
+- **Component:** settlement-worker (`consumer.py`, `_consume`)
+- **Property / invariant touched:** none of 1–7. The exit code (0) and `worker_stopped` are right.
+- **Symptom:** the exit took 40.8 s, against 1.1 s with the broker answering:
+  ```
+  aiokafka.consumer.group_coordinator/error: Error sending LeaveGroupRequest to node 1 [[Error 7] RequestTimedOutError] -- marking coordinator dead
+  aiokafka.consumer.group_coordinator/error: LeaveGroup request failed: [Error 7] RequestTimedOutError
+  ```
+- **How detected:** manual check, the T2c audit of how the worker closes its resources.
+- **Reproduction:** start the worker, wait for `partitions_assigned`, `docker pause` the broker, then stop the worker.
+- **Time to diagnose:**
+- **Root cause:**
+- **Why it wasn't caught earlier:**
+- **Fix:**
+- **Regression test:**
+- **Decision Log impact:**
+- **Summary (one sentence):**
+- **Notes:**
+
+---
+
+### BUG-022 — A malformed KAFKA_BOOTSTRAP_SERVERS crashes the worker with exit 1 instead of config_invalid, exit 2
+
+- **Found:** 2026-12-07 14:15 · M6 · Task T2c · branch `m6/t2c-bug-020-startup-cleanup` (the behaviour is on `main`: measured at `b70a579`)
+- **Status:** open
+- **Component:** settlement-worker
+- **Property / invariant touched:** none of 1–7. D-109: bad configuration exits 2.
+- **Symptom:** with `KAFKA_BOOTSTRAP_SERVERS=localhost:notaport` the worker exits 1 with `worker_crashed`, error `ValueError: invalid literal for int() with base 10: 'notaport'`. Expected: `config_invalid` and exit 2.
+- **How detected:** manual check, the T2c audit of the worker's startup exits.
+- **Reproduction:** start the worker with that value and a reachable database.
 - **Time to diagnose:**
 - **Root cause:**
 - **Why it wasn't caught earlier:**
