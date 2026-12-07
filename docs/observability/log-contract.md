@@ -1,6 +1,6 @@
 # Log contract
 
-The shared log format of ledger-api and the settlement worker (D-156, D-157, D-159; worker events D-090). Every line a service writes to stdout is one flat JSON object. Key names are the worker's, and D-090 forbids renaming them (D-177 is the one exception). Adding keys is allowed.
+The shared log format of ledger-api and the settlement worker (D-156, D-157, D-159, D-178; worker events D-090). Every line a service writes to stdout is one flat JSON object. Key names are the worker's, and D-090 forbids renaming them (D-177 is the one exception). Adding keys is allowed.
 
 ## Every line
 
@@ -18,7 +18,7 @@ The shared log format of ledger-api and the settlement worker (D-156, D-157, D-1
 | Key | When |
 |---|---|
 | `message`, `logger` | Framework lines only (`event` is null). In ledger-api this includes its own older free-text log statements |
-| `stack_trace` | The line was logged with a throwable; in the worker, only `worker_crashed`. One string |
+| `stack_trace` | The line was logged with an exception; among the worker's events, only `worker_crashed`. One string |
 | Event fields | Event lines only: exactly the keys registered for that event, at the top level |
 
 ledger-api drops key-value pairs on framework lines and every MDC key except `correlation_id`. `logging.structured.json.*` has no effect.
@@ -39,15 +39,29 @@ Registered in `LogEvent`; `emit()` refuses any other key set.
 
 ## Worker events
 
-Registered in `services/settlement-worker/src/settlement_worker/events.py`; `emit()` refuses any other key set. The worker writes no framework lines to stdout. Added or changed for this contract:
+Registered in `services/settlement-worker/src/settlement_worker/events.py`; `emit()` refuses any other key set. Added or changed for this contract:
 
 | Event | Level | Fields | Written |
 |---|---|---|---|
 | `processor_called`, `payment_settled`, `payment_released`, `duplicate_skipped`, `payment_not_authorized` | info | their own, plus `topic`, `partition`, `offset` | The coordinates are the consumed record's. The same three values on an `outbox_published` line name the relay's send of that copy |
 | `drift_detected` | error | its own, plus `run_id` | `run_id` is the same on the run's `reconciliation_completed`. It counts per process |
 | `reconciliation_lock_unavailable` | warning | `run_id`, `exception_class` | `exception_class` is null when the 1 s bypass skipped the attempt: no Redis call was made, so there is no exception |
-| `worker_crashed` | critical | `exception_class`, `error`, `stack_trace` | Last line before exit 1, when an exception other than `SystemExit` gets out of the worker (Ctrl+C included). `error` is one line, at most 1 KiB. The traceback is only in `stack_trace`, not on stderr |
+| `worker_crashed` | critical | `exception_class`, `error`, `stack_trace` | The last event before exit 1 (a library can still log after it), when an exception other than `SystemExit` gets out of the worker (Ctrl+C included). `error` is one line, at most 1 KiB. The traceback is only in `stack_trace`, not on stderr |
 | `version_unknown` | warning | `reason` | Once, just before `worker_started`, when `GIT_SHA` is `unset` or `invalid`. A refused start doesn't write it: its only line is `config_invalid`, with version `"unknown"` |
+
+### Worker framework lines
+
+What Python and the libraries would print to stderr (D-178). `correlation_id` is null.
+
+| `logger` | Level | What |
+|---|---|---|
+| The library's own (`aiokafka`, `asyncio`, …) | its own, from warning up | Stdlib logging. If the call's arguments don't fit its format, `message` is the raw format and `stack_trace` the formatting error |
+| `py.warnings` | warning | Python warnings |
+| `threading` | error | An exception that ended a thread |
+| The object Python reports (`module.Class.__del__`) | warning | An exception Python can't raise |
+| `settlement_worker.metrics` | warning | A failed `/metrics` request. A client that disconnects is logged at debug, so it isn't shown |
+
+Not covered: output written straight to stderr by C extensions, by a fatal interpreter error, or before logging is configured.
 
 ## `error_class` and `exception_class`
 

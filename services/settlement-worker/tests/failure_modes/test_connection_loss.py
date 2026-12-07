@@ -266,8 +266,10 @@ def test_a_stop_while_the_database_is_paused_exits_0_within_the_bound(fm):
     print(f"STOP_WHILE_PAUSED stop_s={stop_s:.2f} bound_s={bound_s:.0f}")
     assert code == 0, w.diagnostics()
     assert stop_s <= bound_s, f"stop took {stop_s:.2f} s, bound {bound_s} s:\n{w.diagnostics()}"
-    events = [e["event"] for e in w.lines()]
+    events = [e["event"] for e in w.lines() if e["event"] is not None]
     assert events[-1] == "worker_stopped", events
     assert w.events("worker_stopped")[0]["level"] == "info"
     assert w.events("processing_failed") == []
-    assert "Traceback" not in stderr, stderr[-3000:]
+    assert stderr == "", stderr[-3000:]
+    # A library's traceback would be a framework line on stdout (D-178).
+    assert [e for e in w.lines() if "stack_trace" in e] == []

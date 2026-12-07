@@ -57,7 +57,7 @@ def test_metrics_endpoint(migrated_db, kafka, tmp_path):
         assert "python_info" in body
 
         assert worker.stop() == 0, worker.diagnostics()
-    assert _events(worker.lines())[-1] == "worker_stopped"
+    assert [name for name in _events(worker.lines()) if name is not None][-1] == "worker_stopped"
 
 
 def _held_port() -> socket.socket:
