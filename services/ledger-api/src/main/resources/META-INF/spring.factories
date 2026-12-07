@@ -2,5 +2,5 @@ org.springframework.boot.EnvironmentPostProcessor=\
 dev.aryanyeole.ledgerapi.db.MigrateOnlyEnvironmentPostProcessor
 
 org.springframework.context.ApplicationListener=\
-dev.aryanyeole.ledgerapi.logging.Http11ProcessorLogFilterInstaller,\
+dev.aryanyeole.ledgerapi.logging.TomcatRequestDataLogFilterInstaller,\
 dev.aryanyeole.ledgerapi.logging.VersionUnknownListener

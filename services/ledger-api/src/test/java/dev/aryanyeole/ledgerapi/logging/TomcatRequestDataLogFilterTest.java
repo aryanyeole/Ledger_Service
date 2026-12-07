@@ -17,11 +17,11 @@ import org.springframework.boot.logging.LogLevel;
 import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.context.ConfigurableApplicationContext;
 
-// Http11ProcessorLogFilter stays installed (D-176) through a runtime level change and through Boot setting
+// TomcatRequestDataLogFilter stays installed (D-176) through a runtime level change and through Boot setting
 // up Logback again in the same JVM. What it keeps out of the log is Bug019HeaderLoggingTest's.
-class Http11ProcessorLogFilterTest {
+class TomcatRequestDataLogFilterTest {
 
-	private static final String SIBLING = "org.apache.coyote.http11.Http11InputBuffer";
+	private static final String SIBLING = "org.apache.coyote.http11.Http11OutputBuffer";
 
 	private final LoggerContext logback = (LoggerContext) LoggerFactory.getILoggerFactory();
 
@@ -43,19 +43,21 @@ class Http11ProcessorLogFilterTest {
 	void survivesALevelChangeAndAffectsNoOtherLogger() {
 		try (ConfigurableApplicationContext context = start()) {
 			LoggingSystem logging = context.getBean(LoggingSystem.class);
-			logging.setLogLevel(Http11ProcessorLogFilter.LOGGER, LogLevel.TRACE);
+			TomcatRequestDataLogFilter.LOGGERS.forEach((name) -> logging.setLogLevel(name, LogLevel.TRACE));
 			logging.setLogLevel(SIBLING, LogLevel.TRACE);
 			try {
 				assertThat(installed()).as("filters installed after setLogLevel").isEqualTo(1);
-				Logger filtered = this.logback.getLogger(Http11ProcessorLogFilter.LOGGER);
-				assertThat(filtered.getLevel()).as("the configured level").isEqualTo(Level.TRACE);
-				assertThat(filtered.isTraceEnabled()).isFalse();
-				assertThat(filtered.isDebugEnabled()).isFalse();
-				assertThat(filtered.isInfoEnabled()).isTrue();
+				assertThat(TomcatRequestDataLogFilter.LOGGERS).hasSize(2).allSatisfy((name) -> {
+					Logger filtered = this.logback.getLogger(name);
+					assertThat(filtered.getLevel()).as("the configured level").isEqualTo(Level.TRACE);
+					assertThat(filtered.isTraceEnabled()).isFalse();
+					assertThat(filtered.isDebugEnabled()).isFalse();
+					assertThat(filtered.isInfoEnabled()).isTrue();
+				});
 				assertThat(this.logback.getLogger(SIBLING).isTraceEnabled()).as("another Tomcat logger").isTrue();
 			}
 			finally {
-				logging.setLogLevel(Http11ProcessorLogFilter.LOGGER, null);
+				TomcatRequestDataLogFilter.LOGGERS.forEach((name) -> logging.setLogLevel(name, null));
 				logging.setLogLevel(SIBLING, null);
 			}
 		}
@@ -75,7 +77,7 @@ class Http11ProcessorLogFilterTest {
 	}
 
 	private long installed() {
-		return this.logback.getTurboFilterList().stream().filter(Http11ProcessorLogFilter.class::isInstance).count();
+		return this.logback.getTurboFilterList().stream().filter(TomcatRequestDataLogFilter.class::isInstance).count();
 	}
 
 	private static ConfigurableApplicationContext start() {
