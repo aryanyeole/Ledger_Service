@@ -1091,12 +1091,23 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   $b = [Text.Encoding]::ASCII.GetBytes("GET /v1/transactions HTTP/1.1`r`nHost: localhost`r`nX-Api-Key : SCRATCH-SECRET-KEY`r`nConnection: close`r`n`r`n")
   $s.Write($b, 0, $b.Length); [IO.StreamReader]::new($s).ReadToEnd(); $c.Close()
   ```
-- **Time to diagnose:**
-- **Root cause:**
-- **Why it wasn't caught earlier:**
-- **Fix:**
-- **Regression test:**
-- **Decision Log impact:**
-- **Summary (one sentence):**
+- **Time to diagnose:** the first path from the symptom's own log line. Both paths confirmed 2026-12-06 from Tomcat 11.0.24's bytecode and the regression test's runs, on the fix branch.
+- **Root cause:** for a header line it can't parse, Tomcat 11.0.24 throws an `IllegalArgumentException` whose message quotes the line, and logs that exception from `org.apache.coyote.http11.Http11Processor` in two places:
+  - `Error parsing HTTP request header`, through `UserDataHelper`. Its default, `INFO_THEN_DEBUG`, logs the first occurrence at INFO and later ones at DEBUG for 24 h. This is the line in the symptom.
+  - `Error state [CLOSE_CLEAN] reported while processing request`, at DEBUG, from `AbstractProcessor.setErrorState`. It doesn't go through `UserDataHelper`, so `UserDataHelper.CONFIG` has no effect on it.
+- **Why it wasn't caught earlier:** `ApiEdgeWebTest.apiKeyIsNeverLogged` uses MockMvc, which has no Tomcat and no HTTP parser. No test sent a malformed request to a real server.
+- **Fix:** `LedgerApiApplication.hardenTomcatLogging()`, called from the class's static initializer, sets `UserDataHelper.CONFIG=NONE` and clears `SUPPRESSION_TIME` (0 would make Tomcat ignore `NONE`). `Http11ProcessorLogFilter`, a Logback turbo filter, drops everything below INFO from `Http11Processor`. FIXCOMMIT
+- **Regression test:** `Bug019HeaderLoggingTest` (`services/ledger-api/src/test/java/dev/aryanyeole/ledgerapi/`): two malformed requests with Tomcat's loggers at default level, two at DEBUG.
+  - **Red before:** with no filter and `CONFIG` at Tomcat's default (`INFO_THEN_DEBUG`), 2026-12-06, the key was in the log for the first request at default level and for both requests with `org.apache.coyote` at DEBUG:
+    ```
+    [default level, first request: log lines with the key]
+    [coyote at DEBUG, first request: log lines with the key]
+    [coyote at DEBUG, second request: log lines with the key]
+    ```
+  - With `CONFIG=NONE` alone, both DEBUG requests still failed, through the `setErrorState` line.
+  - **Green after:** `Tests run: 2, Failures: 0, Errors: 0, Skipped: 0`.
+- **Decision Log impact:** D-176.
+- **Summary (one sentence):** Tomcat quoted a malformed `X-Api-Key` header line in two parse-error log lines, one at INFO and one at DEBUG; its own switch turns off the first and a Logback filter on that one logger drops the second.
 - **Notes:**
+  - **Not covered: TRACE.** With `org.apache.coyote` at TRACE, `Http11InputBuffer` logs the raw bytes it receives (`Received [GET /v1/transactions HTTP/1.1\r\nHost: localhost\r\nX-Api-Key : test-only-key-alpha…`). Seen in a scratch run of the regression test at TRACE, 2026-12-07. The filter is limited to `Http11Processor`.
   - Tomcat's own message says later parse errors go to DEBUG. In the same run, a second malformed request (an illegal character in the query string) also got a 400 and was not logged.

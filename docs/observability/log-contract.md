@@ -49,8 +49,6 @@ Registered in `services/settlement-worker/src/settlement_worker/events.py`.
 - Request and response bodies
 - Raw paths and query strings
 
-**Known violation:** Tomcat logs a malformed header line verbatim, so an `X-Api-Key` header with a space before its colon puts the key in the log (BUG-019, open).
-
 ## Worker gaps, closed in T2
 
 - No `version` key.
