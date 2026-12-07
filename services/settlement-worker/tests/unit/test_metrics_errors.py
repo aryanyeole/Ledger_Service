@@ -13,7 +13,7 @@ from settlement_worker import metrics
 def server():
     started = metrics.start("127.0.0.1", 0)
     yield started.server
-    started.close()
+    started.close(5)
 
 
 @pytest.mark.parametrize(

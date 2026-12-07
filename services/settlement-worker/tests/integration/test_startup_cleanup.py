@@ -1,0 +1,109 @@
+"""Every startup exit releases what the worker had created by then (BUG-020), with the exit code and events unchanged.
+
+Real worker processes (support/startup_fault_worker.py) with ResourceWarnings on: an unclosed consumer, producer,
+asyncpg connection, socket, Redis client or metrics server is a py.warnings line on stdout (D-178). Redis itself is
+never reachable here; its client still has to be closed.
+"""
+
+import socket
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from support import stack
+from support.worker_process import start_worker
+
+TESTS = Path(__file__).resolve().parents[1]
+NO_BROKER = "127.0.0.1:9"
+
+
+def _run(database, tmp_path, *, broker=NO_BROKER, module="support.startup_fault_worker", **env):
+    """The worker once it has exited, with Redis and the reconciler configured."""
+    settings = {
+        "PYTHONPATH": str(TESTS),
+        "PYTHONWARNINGS": "always::ResourceWarning",
+        "REDIS_URL": "redis://127.0.0.1:9",
+        "RECONCILE_INTERVAL_MS": "60000",
+        **env,
+    }
+    with start_worker(
+        database=database, bootstrap_servers=broker, group="startup-cleanup", log_dir=tmp_path,
+        command=[sys.executable, "-m", module], extra_env=settings,
+    ) as w:
+        w.wait_exit(60)
+    return w
+
+
+def _assert_exit(w, code: int, event: str, text: str) -> None:
+    """The exit code, and the last event with the text in its reason or error."""
+    assert w.process.returncode == code, w.diagnostics()
+    last = [e for e in w.lines() if e["event"] is not None][-1]
+    assert last["event"] == event and text in (last.get("reason") or last["error"]), last
+
+
+def _leaks(w) -> list[str]:
+    """What was left open: every ResourceWarning, and the libraries' own "Unclosed ..." errors."""
+    messages = [e["message"] for e in w.lines() if e["event"] is None]
+    assert w.stderr_path.read_text(encoding="utf-8") == ""
+    return [m for m in messages if "ResourceWarning" in m or m.startswith("Unclosed")]
+
+
+def test_unreachable_database(migrated_db, tmp_path):
+    w = _run(migrated_db, tmp_path, POSTGRES_PORT="9")
+    _assert_exit(w, 1, "worker_stopped", "db_unavailable: ")
+    assert _leaks(w) == []
+
+
+def test_refused_role(migrated_db, tmp_path):
+    w = _run(migrated_db, tmp_path, module="support.wrong_role_worker", WRONG_ROLE_PASSWORD=stack.APP_PASSWORD)
+    _assert_exit(w, 2, "config_invalid", "connected as ledger_api_app")
+    assert _leaks(w) == []
+
+
+def test_metrics_port_in_use(migrated_db, tmp_path):
+    with socket.socket() as holder:
+        if sys.platform == "win32":
+            holder.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        w = _run(migrated_db, tmp_path, WORKER_METRICS_PORT=str(holder.getsockname()[1]))
+    _assert_exit(w, 2, "config_invalid", "cannot serve metrics on")
+    assert _leaks(w) == []
+
+
+def test_unreachable_broker(migrated_db, tmp_path):
+    w = _run(migrated_db, tmp_path)
+    _assert_exit(w, 1, "worker_stopped", "broker_unavailable: ")
+    assert _leaks(w) == []
+
+
+def test_broker_lost_between_the_producer_and_the_consumer(migrated_db, kafka, tmp_path):
+    """The producer is connected, and so is the consumer when its start fails."""
+    w = _run(migrated_db, tmp_path, broker=kafka.bootstrap_servers, STARTUP_FAULT="consumer-start")
+    _assert_exit(w, 1, "worker_stopped", "broker_unavailable: KafkaConnectionError: startup fault")
+    assert _leaks(w) == []
+
+
+@pytest.mark.parametrize("fault", ["system-accounts", "reconciler", "producer"])
+def test_an_unexpected_error_during_startup(migrated_db, tmp_path, fault):
+    w = _run(migrated_db, tmp_path, STARTUP_FAULT=fault)
+    _assert_exit(w, 1, "worker_crashed", "RuntimeError: startup fault")
+    assert _leaks(w) == []
+
+
+def test_malformed_broker_address(migrated_db, tmp_path):
+    """aiokafka rejects the address when the producer starts, with a ValueError rather than a KafkaError."""
+    w = _run(migrated_db, tmp_path, broker="localhost:notaport")
+    _assert_exit(w, 1, "worker_crashed", "ValueError: ")
+    assert _leaks(w) == []
+
+
+def test_a_close_that_hangs_does_not_hang_the_exit(migrated_db, tmp_path):
+    started = time.monotonic()
+    w = _run(migrated_db, tmp_path, STARTUP_FAULT="consumer-close-hangs")
+    print(f"HUNG_CLOSE exit_s={time.monotonic() - started:.1f}")
+    _assert_exit(w, 1, "worker_stopped", "broker_unavailable: ")
+    [line] = [e for e in w.lines() if e.get("logger") == "settlement_worker.consumer"]
+    assert (line["level"], line["message"]) == ("warning", "Kafka consumer not closed within 5 s")

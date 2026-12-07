@@ -32,9 +32,7 @@ def test_library_output_is_framework_lines_on_stdout(migrated_db, tmp_path):
     [stopped] = [e for e in lines if e["event"] == "worker_stopped"]
     assert stopped["reason"].startswith("broker_unavailable: "), stopped
 
-    # BUG-020 (open): the failed start also leaves the consumer unclosed, which aiokafka reports. Drop this filter
-    # with the fix.
-    framework = [e for e in lines if e["event"] is None and not e["message"].startswith("Unclosed AIOKafkaConsumer")]
+    framework = [e for e in lines if e["event"] is None]
     for line in framework:
         assert set(line) - {"stack_trace"} == KEYS, line
         assert (line["service"], line["version"], line["correlation_id"]) == ("settlement-worker", GIT_SHA, None)
