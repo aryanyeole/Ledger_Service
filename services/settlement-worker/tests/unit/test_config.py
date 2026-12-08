@@ -482,6 +482,29 @@ def test_bootstrap_servers_rejected(raw, rule):
     assert str(caught.value) == f"KAFKA_BOOTSTRAP_SERVERS {rule}"
 
 
+@pytest.mark.parametrize(
+    ("raw", "rule"),
+    [
+        ("user:secret@host:9092", "must not contain user info"),
+        ("user:secret@host", "must not contain user info"),
+        ("kafka://user:secret@host:9092", "must not have a scheme"),
+        ("host:secret", "entries must be host:port"),
+    ],
+)
+def test_bootstrap_servers_value_is_never_printed(raw, rule):
+    """The whole output of a real worker process (BUG-022: the password used to reach the log)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "REDIS_"))}
+    env.update(_env(WORKER_METRICS_PORT="0", KAFKA_BOOTSTRAP_SERVERS=raw))
+    result = subprocess.run(
+        [sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA},
+        timeout=30,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    [line] = [json.loads(line) for line in result.stdout.splitlines()]
+    assert (line["event"], line["error"]) == ("config_invalid", f"KAFKA_BOOTSTRAP_SERVERS {rule}")
+    assert [text for text in (result.stdout + result.stderr).splitlines() if "secret" in text] == []
+
+
 # RECONCILE_LOCK_TTL_MS (D-144): read only while the lease is active (REDIS_URL and RECONCILE_INTERVAL_MS both set),
 # default = the interval, and at least 2 x WORKER_DB_COMMAND_TIMEOUT_MS + RECONCILE_STATEMENT_TIMEOUT_MS.
 LEASE = {"REDIS_URL": "redis://localhost:6379", "RECONCILE_INTERVAL_MS": "60000"}

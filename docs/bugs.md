@@ -1172,7 +1172,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Regression test:** `test_connection_loss.py::test_a_stop_while_the_broker_and_the_database_are_paused_meets_one_deadline` (case h). Red before the fix (2026-12-07 17:35, `assert 45.72009770013392 <= (5 + 3)`); green after, 5.28 s.
 - **Decision Log impact:** new row D-179.
 - **Summary (one sentence):** A stop waited up to 40 s for a broker that didn't answer; the whole shutdown now has one 5 s deadline.
-- **Notes:**
+- **Notes:** with the broker paused, a stop doesn't complete LeaveGroup: the broker drops the member on heartbeat expiration, so the partitions move after the session timeout, and an uncommitted record is redelivered and goes through dedup (the heartbeat expiration was observed in 3 runs on main after #96, with an idle worker, so without a redelivery).
 
 ---
 
@@ -1183,18 +1183,26 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Component:** settlement-worker
 - **Property / invariant touched:** none of 1–7. D-109: bad configuration exits 2.
 - **Symptom:** with `KAFKA_BOOTSTRAP_SERVERS=localhost:notaport` the worker exits 1 with `worker_crashed`, error `ValueError: invalid literal for int() with base 10: 'notaport'`. Expected: `config_invalid` and exit 2.
+  The red run on `main`'s code (18:14) showed two more symptoms, both with exit 1 and `broker_unavailable`:
+  - With user info in the value, the password is in the log:
+    ```
+    Unable connect to "user:hunter2@broker.invalid:9092": [Errno 11003] getaddrinfo failed
+    broker_unavailable: KafkaConnectionError: Unable to bootstrap from [('user:hunter2@broker.invalid', 9092, <AddressFamily.AF_UNSPEC: 0>)]
+    ```
+  - With an empty entry (`broker.invalid:9092,,broker.invalid:9093`), the worker tries port 9092 on its own machine:
+    ```
+    Unable connect to ":9092": [WinError 1225] The remote computer refused the network connection
+    ```
 - **How detected:** manual check, the T2c audit of the worker's startup exits.
 - **Reproduction:** start the worker with that value and a reachable database.
 - **Time to diagnose:** none needed beyond the first run: the traceback ends in aiokafka's address parsing.
 - **Root cause:** `Config.from_env` only required `KAFKA_BOOTSTRAP_SERVERS` to be non-empty. aiokafka parses it later, when the DLQ producer starts, after the DB connection and `/metrics` are open. A port that isn't a number raises `ValueError`, which nothing there treats as configuration. Other malformed values were used as they were and ended as `broker_unavailable`, exit 1.
 - **Why it wasn't caught earlier:** the configuration tests had no case for this variable.
 - **Fix:** the configuration checks the format and refuses anything else with `config_invalid`, exit 2, before anything is opened. The message never echoes the value. Commit `b204282` on `m6/t2e-bug-022-bootstrap-config` · PR #97.
-- **Regression test:** `test_startup_cleanup.py::test_malformed_broker_address` (7 values, real worker processes) and `test_config.py::test_bootstrap_servers_rejected`. Red on `3211f55`'s code (2026-12-07 18:14): 29 failed, every worker process with `assert 1 == 2`. Green with the fix.
-- **Decision Log impact:** D-180 is proposed in the PR.
+- **Regression test:** `test_startup_cleanup.py::test_malformed_broker_address` (7 values, real worker processes) and `test_config.py::test_bootstrap_servers_rejected`; `test_bootstrap_servers_value_is_never_printed` covers the password. Red on `3211f55`'s code (2026-12-07 18:14): 29 failed, every worker process with `assert 1 == 2`. Green with the fix.
+- **Decision Log impact:** new row D-180.
 - **Summary (one sentence):** A malformed broker list got past the configuration check and failed later with exit 1; it is now refused when the configuration loads, with exit 2.
-- **Notes:** the red run showed two more effects on `main`:
-  - With user info in the value (`user:hunter2@broker.invalid:9092`), the log contained the password.
-  - An empty entry (`a:9092,,b:9092`) made aiokafka try port 9092 on the worker's own machine.
+- **Notes:**
 
 ---
 
