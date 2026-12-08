@@ -380,6 +380,8 @@ def test_redis_url_unset_means_no_client(raw):
         ("redis://127.0.0.1:1", "127.0.0.1", 1),
         ("redis://h:65535", "h", 65535),
         ("REDIS://Host", "host", 6379),
+        ("redis://ledger_redis-1:6379", "ledger_redis-1", 6379),
+        ("redis://[::1]:6379", "::1", 6379),
     ],
 )
 def test_redis_url_accepted(raw, host, port):
@@ -406,6 +408,9 @@ def test_redis_url_accepted(raw, host, port):
         "redis://user@localhost",
         "redis://:secret@localhost",
         "redis://user:secret@localhost:6379",
+        "redis://a..b:6379",
+        "redis://a b:6379",
+        "redis://[::1%a..b]:6379",
     ],
 )
 def test_redis_url_rejected(raw):
@@ -472,6 +477,8 @@ def test_bootstrap_servers_accepted(raw):
         (f"{'a' * 64}:9092", "has an invalid host"),
         ("::1:9092", "has an invalid host"),
         ("[localhost]:9092", "has an invalid host"),
+        ("[::1%eth0]:9092", "has an invalid host"),
+        ("[::1%a..b]:9092", "has an invalid host"),
         ("a:9092,b", "entries must be host:port"),
     ],
 )
@@ -503,6 +510,41 @@ def test_bootstrap_servers_value_is_never_printed(raw, rule):
     [line] = [json.loads(line) for line in result.stdout.splitlines()]
     assert (line["event"], line["error"]) == ("config_invalid", f"KAFKA_BOOTSTRAP_SERVERS {rule}")
     assert [text for text in (result.stdout + result.stderr).splitlines() if "secret" in text] == []
+
+
+# An integer setting's message shows a value that parsed, never other text (D-180).
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [("65536", ", was 65536"), ("-1", ", was -1"), ("secret-not-a-port", ""), ("80 secret", ""), ("8_000", ""), ("", None),
+     pytest.param("9" * 5000, "", id="5000-digits")],
+)
+def test_integer_message_shows_only_a_parsed_value(raw, shown):
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env(_env(WORKER_METRICS_PORT=raw))
+    expected = "is required" if shown is None else f"must be an integer from 0 to 65535{shown}"
+    assert str(caught.value) == f"WORKER_METRICS_PORT {expected}"
+
+
+# POSTGRES_HOST and WORKER_METRICS_HOST (D-180, BUG-023): a host with no port, so an IPv6 address has no brackets.
+HOST_SETTINGS = [("POSTGRES_HOST", "postgres_host"), ("WORKER_METRICS_HOST", "metrics_host")]
+
+
+@pytest.mark.parametrize(("name", "field"), HOST_SETTINGS)
+@pytest.mark.parametrize("raw", ["localhost", "127.0.0.1", "0.0.0.0", "ledger_postgres-1", "db.example.com.", "::1", "::"])
+def test_host_accepted(name, field, raw):
+    assert getattr(Config.from_env(_env(**{name: raw})), field) == raw
+
+
+@pytest.mark.parametrize(("name", "field"), HOST_SETTINGS)
+@pytest.mark.parametrize(
+    "raw",
+    ["a..b", ".a", "a" * 64, "a b", "a,b", "[::1]", "::1%a..b", "localhost:5433", "http://localhost", "user:secret@localhost",
+     "/var/run/postgresql"],
+)
+def test_host_rejected(name, field, raw):
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env(_env(**{name: raw}))
+    assert str(caught.value) == f"{name} must be a host name or an IP address"
 
 
 # RECONCILE_LOCK_TTL_MS (D-144): read only while the lease is active (REDIS_URL and RECONCILE_INTERVAL_MS both set),
