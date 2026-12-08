@@ -1202,7 +1202,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Regression test:** `test_startup_cleanup.py::test_malformed_broker_address` (7 values, real worker processes) and `test_config.py::test_bootstrap_servers_rejected`; `test_bootstrap_servers_value_is_never_printed` covers the password. Red on `3211f55`'s code (2026-12-07 18:14): 29 failed, every worker process with `assert 1 == 2`. Green with the fix.
 - **Decision Log impact:** new row D-180.
 - **Summary (one sentence):** A malformed broker list got past the configuration check and failed later with exit 1; it is now refused when the configuration loads, with exit 2.
-- **Notes:**
+- **Notes:** the fix left a gap, IPv6 zone ids; see BUG-023.
 
 ---
 
@@ -1217,16 +1217,33 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   UnicodeEncodeError: 'idna' codec can't encode character '\x2e' in position 2: label empty
   ```
   The red run of the T2f tests on `main`'s code (`40a3152`, 19:28) showed three more symptoms:
-  - `KAFKA_BOOTSTRAP_SERVERS=[::1%a..b]:9` still crashed the worker with exit 1: D-180's check accepted any IPv6 zone id.
-  - `WORKER_METRICS_HOST=http://user:secret@metrics.invalid` exited 2, but the error printed the value, password included.
-  - `REDIS_URL=redis://a..invalid:6379` was accepted, and the worker ran as if Redis were down.
+  - **A gap left by BUG-022's fix (#97).** D-180's check accepted any text as an IPv6 zone id, so `KAFKA_BOOTSTRAP_SERVERS=[::1%a..b]:9` still crashed the worker: exit 1, `worker_crashed`. See BUG-022.
+    ```
+    UnicodeEncodeError: 'idna' codec can't encode character '\x2e' in position 6: label empty
+    ```
+  - **A password in the log.** `WORKER_METRICS_HOST=http://user:secret@metrics.invalid` exited 2, but `config_invalid` printed the user info:
+    ```
+    cannot serve metrics on http://user:secret@metrics.invalid:0: [Errno 11003] getaddrinfo failed
+    ```
+  - **A malformed Redis host accepted**, although D-137 requires `redis://host[:port]`. With `REDIS_URL=redis://a..invalid:6379` the worker opened `/metrics` and went on to the (unreachable) broker, exit 1:
+    ```
+    broker_unavailable: KafkaConnectionError: Unable to bootstrap from [('127.0.0.1', 9, <AddressFamily.AF_INET: 2>)]
+    ```
+    In the 18:16 check, with reconciliation on, the same value showed up only as `reconciliation_lock_unavailable`, `redis.exceptions.ConnectionError`.
+
+  The integer settings had the same two faults, found at 20:03 in review of PR #98:
+  - `WORKER_METRICS_PORT=secret-not-a-port` exited 2, but `config_invalid` printed the text.
+  - `WORKER_METRICS_PORT` set to 5000 digits crashed the worker, exit 1, `worker_crashed`:
+    ```
+    ValueError: Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit
+    ```
 - **How detected:** manual check, while fixing BUG-022, which had the same crash for `KAFKA_BOOTSTRAP_SERVERS`. `REDIS_URL` doesn't have it.
 - **Reproduction:** start the worker with `WORKER_METRICS_HOST=a..invalid` and a reachable database.
 - **Time to diagnose:** none needed beyond the first run: the cause was known from BUG-022.
 - **Root cause:** `Config.from_env` only required both values to be non-empty. Python encodes a host name with its IDNA codec before resolving it, and an empty or over-long label raises `UnicodeEncodeError`. That is a `ValueError`, not an `OSError`, so neither the DB connect nor the metrics bind treated it as a bad address.
 - **Why it wasn't caught earlier:** the configuration tests covered only an empty `WORKER_METRICS_HOST`, and BUG-022's fix covered only its own variable.
-- **Fix:** `POSTGRES_HOST`, `WORKER_METRICS_HOST`, `REDIS_URL`'s host and `KAFKA_BOOTSTRAP_SERVERS` go through one host check when the configuration loads, and IPv6 zone ids are refused. Commit `66eb19f` on `m6/t2f-bug-023-host-config` · PR #98.
-- **Regression test:** `tests/integration/test_host_settings.py` (real worker processes) and `test_config.py::test_host_rejected`. Red on `main`'s code: 6 of the 10 processes failed; the other 4 values were already refused. Green with the fix.
+- **Fix:** `POSTGRES_HOST`, `WORKER_METRICS_HOST`, `REDIS_URL`'s host and `KAFKA_BOOTSTRAP_SERVERS` go through one host check when the configuration loads, and IPv6 zone ids are refused. Integer settings accept at most 20 digits and show the value only if it parsed. Commits `66eb19f` and `61aee98` (integers) on `m6/t2f-bug-023-host-config` · PR #98.
+- **Regression test:** `tests/integration/test_host_settings.py` (real worker processes) and `test_config.py::test_host_rejected`. Red on `main`'s code: 6 of the 10 processes failed; the other 4 values were already refused. The integer cases (`test_integer_message_shows_only_a_parsed_value` and two more processes) were red on `2aaece9`: 8 failed. Green with the fixes.
 - **Decision Log impact:** D-180 amended.
 - **Summary (one sentence):** A malformed host name in `POSTGRES_HOST` or `WORKER_METRICS_HOST` crashed the worker with exit 1; every host-valued setting is now checked when the configuration loads, with exit 2.
 - **Notes:**
