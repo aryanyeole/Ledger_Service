@@ -51,13 +51,28 @@ class ConfigError(ValueError):
     pass
 
 
+def _is_host_name(host: str) -> bool:
+    """A host name or an IPv4 address (D-180)."""
+    return _HOST_NAME.fullmatch(host) is not None
+
+
+def _is_ipv6(host: str) -> bool:
+    """An IPv6 address without brackets. No zone id: ipaddress accepts any text there, "%a..b" included, and the
+    IDNA encoder sees it too."""
+    try:
+        return ipaddress.IPv6Address(host).scope_id is None
+    except ValueError:
+        return False
+
+
 REDIS_DEFAULT_PORT = 6379
 
 
 def redis_address(url: str) -> tuple[str, int]:
     """REDIS_URL -> (host, port) under ledger-api's rule for ledger.redis.url (D-137): redis://host[:port], port
-    1-65535, no user info, an empty path or /0 (both services address database 0), no query or fragment. The
-    message names the rule that failed and never echoes the URL, so a password typed into it can't reach a log."""
+    1-65535, no user info, an empty path or /0 (both services address database 0), no query or fragment; the host
+    under D-180's rule. The message names the rule that failed and never echoes the URL, so a password typed into
+    it can't reach a log."""
     raw = url.strip()
     try:
         parts = urllib.parse.urlsplit(raw)
@@ -70,6 +85,8 @@ def redis_address(url: str) -> tuple[str, int]:
         raise ConfigError("REDIS_URL must not contain user info")
     if not parts.hostname:
         raise ConfigError("REDIS_URL must name a host (redis://host[:port])")
+    if not _is_host_name(parts.hostname) and not _is_ipv6(parts.hostname):
+        raise ConfigError("REDIS_URL has an invalid host")
     if port is not None and not 1 <= port <= 65535:
         raise ConfigError("REDIS_URL port must be 1-65535")
     if parts.path not in ("", "/0"):
@@ -94,21 +111,11 @@ def _check_bootstrap_servers(servers: str) -> None:
             rule = "entries must be host:port"
         elif len(port) > 5 or not 1 <= int(port) <= 65535:
             rule = "port must be 1-65535"
-        elif not _is_host(host):
+        elif not (_is_ipv6(host[1:-1]) if host.startswith("[") and host.endswith("]") else _is_host_name(host)):
             rule = "has an invalid host"
         else:
             continue
         raise ConfigError(f"KAFKA_BOOTSTRAP_SERVERS {rule}")
-
-
-def _is_host(host: str) -> bool:
-    if not (host.startswith("[") and host.endswith("]")):
-        return _HOST_NAME.fullmatch(host) is not None
-    try:
-        ipaddress.IPv6Address(host[1:-1])
-    except ValueError:
-        return False
-    return True
 
 
 @dataclass(frozen=True)
@@ -186,6 +193,13 @@ class Config:
             if value is None or not value.strip():
                 raise ConfigError(f"{name} is required")
             return value.strip()
+
+        def host(name: str, default: str) -> str:
+            """A host with no port (D-180); the message never echoes the value."""
+            value = text(name, default)
+            if not _is_host_name(value) and not _is_ipv6(value):
+                raise ConfigError(f"{name} must be a host name or an IP address")
+            return value
 
         def integer(name: str, default: str, low: int, high: int) -> int:
             raw = text(name, default)
@@ -277,7 +291,7 @@ class Config:
                 )
 
         return cls(
-            postgres_host=text("POSTGRES_HOST", "localhost"),
+            postgres_host=host("POSTGRES_HOST", "localhost"),
             postgres_port=integer("POSTGRES_PORT", "5433", 1, 65535),
             postgres_db=text("POSTGRES_DB", "ledger"),
             worker_password=password,
@@ -292,7 +306,7 @@ class Config:
             stop_on_stdin_eof=stop_on_eof == "1",
             # /metrics (D-113): loopback by default (D-029); port 0 binds any free port, which the
             # tests use and read back from metrics_listening.
-            metrics_host=text("WORKER_METRICS_HOST", "127.0.0.1"),
+            metrics_host=host("WORKER_METRICS_HOST", "127.0.0.1"),
             metrics_port=integer("WORKER_METRICS_PORT", "8000", 0, 65535),
             retry_base_ms=retry_base,
             retry_max_ms=retry_max,
