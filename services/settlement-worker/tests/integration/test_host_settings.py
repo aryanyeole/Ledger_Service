@@ -16,6 +16,8 @@ from support.worker_process import start_worker
         ("WORKER_METRICS_HOST", "a..invalid"),
         ("WORKER_METRICS_HOST", "http://user:secret@metrics.invalid"),
         ("WORKER_METRICS_PORT", "65536"),
+        ("WORKER_METRICS_PORT", "secret-not-a-port"),
+        pytest.param("WORKER_METRICS_PORT", "9" * 5000, id="WORKER_METRICS_PORT-5000-digits"),
         ("REDIS_URL", "redis://a..invalid:6379"),
         ("REDIS_URL", "redis://user:secret@redis.invalid:6379"),
         ("KAFKA_BOOTSTRAP_SERVERS", "a..invalid:9092"),
@@ -31,5 +33,6 @@ def test_a_malformed_value_is_config_invalid(migrated_db, tmp_path, name, value)
     [line] = w.lines()
     assert line["event"] == "config_invalid" and line["error"].startswith(f"{name} "), line
     assert w.stderr_path.read_text(encoding="utf-8") == ""
-    if not name.endswith("_PORT"):  # an integer setting's message does quote the value
-        assert value not in line["error"] and "secret" not in w.stdout_path.read_text(encoding="utf-8")
+    assert "secret" not in w.stdout_path.read_text(encoding="utf-8")
+    if value not in ("0", "65536"):  # an integer setting's range error does show the value
+        assert value not in line["error"]

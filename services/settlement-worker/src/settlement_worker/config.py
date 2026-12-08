@@ -202,10 +202,16 @@ class Config:
             return value
 
         def integer(name: str, default: str, low: int, high: int) -> int:
+            """The message shows the value only if it parsed, never other text (D-180). At most 20 digits: int()
+            itself raises a plain ValueError above 4300."""
             raw = text(name, default)
-            if not re.fullmatch(r"\d+", raw) or not low <= int(raw) <= high:
-                raise ConfigError(f"{name} must be an integer from {low} to {high}, was {raw!r}")
-            return int(raw)
+            rule = f"{name} must be an integer from {low} to {high}"
+            if not re.fullmatch(r"-?[0-9]{1,20}", raw):
+                raise ConfigError(rule)
+            value = int(raw)
+            if not low <= value <= high:
+                raise ConfigError(f"{rule}, was {value}")
+            return value
 
         password = env.get("SETTLEMENT_WORKER_PASSWORD")
         if not password:

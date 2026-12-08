@@ -512,6 +512,19 @@ def test_bootstrap_servers_value_is_never_printed(raw, rule):
     assert [text for text in (result.stdout + result.stderr).splitlines() if "secret" in text] == []
 
 
+# An integer setting's message shows a value that parsed, never other text (D-180).
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [("65536", ", was 65536"), ("-1", ", was -1"), ("secret-not-a-port", ""), ("80 secret", ""), ("8_000", ""), ("", None),
+     pytest.param("9" * 5000, "", id="5000-digits")],
+)
+def test_integer_message_shows_only_a_parsed_value(raw, shown):
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env(_env(WORKER_METRICS_PORT=raw))
+    expected = "is required" if shown is None else f"must be an integer from 0 to 65535{shown}"
+    assert str(caught.value) == f"WORKER_METRICS_PORT {expected}"
+
+
 # POSTGRES_HOST and WORKER_METRICS_HOST (D-180, BUG-023): a host with no port, so an IPv6 address has no brackets.
 HOST_SETTINGS = [("POSTGRES_HOST", "postgres_host"), ("WORKER_METRICS_HOST", "metrics_host")]
 
