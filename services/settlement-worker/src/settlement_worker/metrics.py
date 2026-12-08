@@ -13,6 +13,7 @@ changed.
 
 import logging
 import sys
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -95,8 +96,16 @@ class MetricsServer:
     def port(self) -> int:
         return self.server.server_address[1]
 
-    def close(self) -> None:
-        """Stops serving (returns once the serve loop has exited) and closes the socket."""
+    def close(self, timeout: float) -> None:
+        """Stops serving and closes the socket, waiting at most timeout seconds. The work is in a daemon thread
+        because a blocked thread of any other kind would hold up the interpreter's exit."""
+        closer = threading.Thread(target=self._close, name="metrics-close", daemon=True)
+        closer.start()
+        closer.join(timeout)
+        if closer.is_alive():
+            _log.warning("metrics server not closed before the shutdown deadline")
+
+    def _close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
 

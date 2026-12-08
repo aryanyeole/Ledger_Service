@@ -6,7 +6,7 @@ the append) and the ack; anything that fails or runs past it is DlqUnavailable, 
 failure: the record is re-run on the D-108 schedule and its offset stays uncommitted. A missing
 topic (auto-create is off) fails in send()'s metadata wait, before anything is buffered. An ack
 that times out after the append may still be delivered: dead letters are at-least-once.
-Started after the metrics server and before the consumer; stopped with the same bound.
+Started after the metrics server and before the consumer; stopped under the worker's shutdown deadline (D-179).
 Never called inside a DB transaction (CLAUDE.md invariant 5, D-111).
 """
 
@@ -41,10 +41,8 @@ class DlqProducer:
         await self._producer.start()
 
     async def stop(self) -> None:
-        try:
-            await asyncio.wait_for(self._producer.stop(), self._timeout_ns / 1_000_000_000)
-        except (KafkaError, TimeoutError):
-            pass  # a producer that can't flush within the bound is abandoned at exit
+        """Not bounded here: the caller's shutdown deadline is the limit (D-179)."""
+        await self._producer.stop()
 
     async def produce(self, letter: DeadLetter) -> tuple[int, int]:
         """Produces and awaits the ack; returns (partition, offset)."""

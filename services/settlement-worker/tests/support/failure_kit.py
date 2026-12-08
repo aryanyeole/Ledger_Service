@@ -429,18 +429,19 @@ def docker(*args: str) -> str:
 
 
 class Paused:
-    """docker pause on the Postgres container for the duration of the block; unpaused in any case."""
+    """docker pause on the Postgres container, and the broker's with broker=True, for the duration of the block;
+    unpaused in any case."""
 
-    def __init__(self, fm) -> None:
-        self._id = fm.database.container_id
-        assert self._id, "the stack's Database carries no container id"
+    def __init__(self, fm, *, broker: bool = False) -> None:
+        self._ids = [fm.database.container_id, *([fm.kafka.container_id] if broker else [])]
+        assert all(self._ids), "the stack carries no container id"
 
     def __enter__(self) -> "Paused":
-        docker("pause", self._id)
+        docker("pause", *self._ids)
         return self
 
     def __exit__(self, *exc) -> None:
-        docker("unpause", self._id)
+        docker("unpause", *self._ids)
 
 
 def superuser_sql(fm, sql: str) -> str:

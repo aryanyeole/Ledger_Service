@@ -39,12 +39,15 @@ raises CancelledError from the loop before the record is processed, so it escape
 """
 
 import asyncio
+import contextlib
 import enum
+import logging
 import os
 import random
 import sys
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
 import asyncpg
@@ -77,8 +80,13 @@ EXIT_FAULT = 86
 
 GETMANY_TIMEOUT_MS = 500
 
+# One deadline for releasing everything the worker opened, on a startup exit or a stop (D-179).
+SHUTDOWN_DEADLINE_SECONDS = 5
+
 # FAIL_OFFSET_COMMIT fails this many commits of the payment's record, then commits are real (D-129).
 FAILED_COMMITS = 2
+
+_log = logging.getLogger(__name__)
 
 
 def classify(record) -> AuthorizedEvent | OwnResultEvent:
@@ -530,12 +538,42 @@ class _AssignmentLogger(ConsumerRebalanceListener):
         )
 
 
+class _Resources(contextlib.AsyncExitStack):
+    """What the worker has opened, released newest first when the block ends, under one shared deadline (D-179): each
+    close gets the time left. A close that fails or runs out of time is logged, never raised: the exit code stands
+    and the rest still run. With no time left, a close that doesn't have to wait still completes."""
+
+    _deadline = None
+
+    async def __aexit__(self, *exc):
+        self._deadline = time.monotonic() + SHUTDOWN_DEADLINE_SECONDS
+        return await super().__aexit__(*exc)
+
+    def left(self) -> float:
+        """Seconds until the deadline, while the resources are being released."""
+        return max(0, self._deadline - time.monotonic())
+
+    def add(self, name: str, close: Callable[[], Awaitable[None]]) -> None:
+        self.push_async_callback(self._close, name, close)
+
+    async def _close(self, name: str, close: Callable[[], Awaitable[None]]) -> None:
+        task = asyncio.ensure_future(close())
+        done, _ = await asyncio.wait({task}, timeout=self.left())
+        if not done:
+            task.cancel()
+            _log.warning("%s not closed before the shutdown deadline", name)
+        elif not task.cancelled() and task.exception() is not None:
+            _log.warning("%s: close failed", name, exc_info=task.exception())
+
+
 async def run(config: Config, stop: asyncio.Event, stop_reason: dict) -> int:
     """Startup order (D-113, D-114): the role check, then /metrics, then the reconciler (if
     RECONCILE_INTERVAL_MS is set), then the consumer. A worker that refuses its role opens no port; a
-    port it can't bind is invalid configuration (exit 2). The reconciler is stopped (bounded) and the
-    metrics server closed before worker_stopped, so a stop still exits 0. An unreachable DB at
-    startup still exits 1 (D-109)."""
+    port it can't bind is invalid configuration (exit 2). An unreachable DB at startup exits 1 (D-109).
+
+    Every exit after the DB connection opens, an unexpected exception included, releases what exists by then
+    (_Resources, D-179, BUG-020): the Kafka consumer, the DLQ producer, the reconciler, the Redis client, the
+    metrics server, and the DB connection last. All of it comes before the consumer's worker_stopped."""
     log = structlog.get_logger()
     session = db.DbSession(config)
     try:
@@ -548,46 +586,44 @@ async def run(config: Config, stop: asyncio.Event, stop_reason: dict) -> int:
         events.emit(log, events.WORKER_STOPPED, level="error", reason=reason, correlation_id=None)
         return EXIT_PROCESSING_ERROR
 
-    # Balance invalidation (D-148, D-152): ESCROW's and PLATFORM_FEES' ids are read once, here, and only when
-    # invalidation is active, so no DB call ever sits between a settle's commit and its offset commit. An
-    # unreachable DB is db_unavailable (exit 1); a missing seeded account is a broken ledger: fatal (exit 1).
-    system_ids = None
-    if config.invalidates:
+    async with _Resources() as resources:
+        resources.push_async_callback(lambda: session.close(resources.left()))
+
+        # Balance invalidation (D-148, D-152): ESCROW's and PLATFORM_FEES' ids are read once, here, and only when
+        # invalidation is active, so no DB call ever sits between a settle's commit and its offset commit. An
+        # unreachable DB is db_unavailable (exit 1); a missing seeded account is a broken ledger: fatal (exit 1).
+        system_ids = None
+        if config.invalidates:
+            try:
+                system_ids = await settlement.system_account_ids(session.conn)
+            except settlement.MissingAccount as ex:
+                _startup_fatal(log, ex)
+                return EXIT_PROCESSING_ERROR
+            except (OSError, asyncio.TimeoutError, asyncpg.PostgresError) as ex:
+                reason = f"db_unavailable: {type(ex).__name__}: {ex}"
+                events.emit(log, events.WORKER_STOPPED, level="error", reason=reason, correlation_id=None)
+                return EXIT_PROCESSING_ERROR
+
         try:
-            system_ids = await settlement.system_account_ids(session.conn)
-        except settlement.MissingAccount as ex:
-            await session.close()
-            _startup_fatal(log, ex)
-            return EXIT_PROCESSING_ERROR
-        except (OSError, asyncio.TimeoutError, asyncpg.PostgresError) as ex:
-            await session.close()
-            reason = f"db_unavailable: {type(ex).__name__}: {ex}"
-            events.emit(log, events.WORKER_STOPPED, level="error", reason=reason, correlation_id=None)
-            return EXIT_PROCESSING_ERROR
+            server = metrics.start(config.metrics_host, config.metrics_port)
+        except metrics.MetricsBindError as ex:
+            events.emit(log, events.CONFIG_INVALID, level="error", error=str(ex), correlation_id=None)
+            return EXIT_CONFIG
+        resources.push_async_callback(lambda: asyncio.to_thread(server.close, resources.left()))
+        events.emit(log, events.METRICS_LISTENING, host=server.host, port=server.port, correlation_id=None)
 
-    try:
-        server = metrics.start(config.metrics_host, config.metrics_port)
-    except metrics.MetricsBindError as ex:
-        await session.close()
-        events.emit(log, events.CONFIG_INVALID, level="error", error=str(ex), correlation_id=None)
-        return EXIT_CONFIG
-    events.emit(log, events.METRICS_LISTENING, host=server.host, port=server.port, correlation_id=None)
-
-    # One client for the process (D-137), created without connecting and closed on the way out.
-    redis = redis_client.create(config.redis_url) if config.redis_url is not None else None
-    invalidator = balance_cache.BalanceInvalidator(redis, *system_ids) if system_ids is not None else None
-    # The reconciliation lease (D-144): only while a client exists and reconciliation is on.
-    lease = reconcile_lease.Lease(redis, config.reconcile_lock_ttl_ms) if config.reconcile_lease else None
-    reconciler = reconcile.Reconciler(config, lease=lease) if config.reconcile_interval_ms is not None else None
-    task = asyncio.create_task(reconciler.run_forever()) if reconciler is not None else None
-    try:
-        code, reason = await _consume(config, stop, session, reconciler, invalidator)
-    finally:
-        if task is not None:
-            await reconcile.stop(task)
+        # One client for the process (D-137), created without connecting and closed on the way out.
+        redis = redis_client.create(config.redis_url) if config.redis_url is not None else None
         if redis is not None:
-            await redis.aclose()
-        await asyncio.to_thread(server.close)
+            resources.add("Redis client", redis.aclose)
+        invalidator = balance_cache.BalanceInvalidator(redis, *system_ids) if system_ids is not None else None
+        # The reconciliation lease (D-144): only while a client exists and reconciliation is on.
+        lease = reconcile_lease.Lease(redis, config.reconcile_lock_ttl_ms) if config.reconcile_lease else None
+        reconciler = reconcile.Reconciler(config, lease=lease) if config.reconcile_interval_ms is not None else None
+        if reconciler is not None:
+            task = asyncio.create_task(reconciler.run_forever())
+            resources.push_async_callback(lambda: reconciler.stop(task, resources.left()))
+        code, reason = await _consume(config, stop, session, resources, reconciler, invalidator)
     events.emit(
         log,
         events.WORKER_STOPPED,
@@ -618,13 +654,19 @@ async def _consume(
     config: Config,
     stop: asyncio.Event,
     session: db.DbSession,
-    reconciler: reconcile.Reconciler | None = None,
-    invalidator: balance_cache.BalanceInvalidator | None = None,
+    resources: _Resources,
+    reconciler: reconcile.Reconciler | None,
+    invalidator: balance_cache.BalanceInvalidator | None,
 ) -> tuple[int, str | None]:
     """Runs the consumer until a stop request, a processing error or a role refusal (its own, or the
-    reconciler's, D-114); closes the DB connection (bounded). Returns the exit code and the reason
-    (None for a requested stop)."""
+    reconciler's, D-114). Returns the exit code and the reason (None for a requested stop).
+    The consumer and the producer go into resources, which the caller releases."""
     log = structlog.get_logger()
+    # Dead letters (D-111): started after the metrics server and before the consumer.
+    dlq = dlq_module.DlqProducer(
+        bootstrap_servers=config.bootstrap_servers, topic=config.dlq_topic, timeout_ms=config.dlq_timeout_ms
+    )
+    resources.add("DLQ producer", dlq.stop)
     consumer = AIOKafkaConsumer(
         bootstrap_servers=config.bootstrap_servers,
         group_id=config.consumer_group,
@@ -634,16 +676,12 @@ async def _consume(
         heartbeat_interval_ms=config.heartbeat_interval_ms,
         max_poll_interval_ms=config.max_poll_interval_ms,
     )
-    # Dead letters (D-111): started after the metrics server and before the consumer.
-    dlq = dlq_module.DlqProducer(
-        bootstrap_servers=config.bootstrap_servers, topic=config.dlq_topic, timeout_ms=config.dlq_timeout_ms
-    )
+    # With auto-commit off, stop() commits nothing; it leaves the group so others take over fast.
+    resources.add("Kafka consumer", consumer.stop)
     try:
         await dlq.start()
         await consumer.start()
     except KafkaError as ex:
-        await dlq.stop()
-        await session.close()
         return EXIT_PROCESSING_ERROR, f"broker_unavailable: {ex}"
 
     code, reason = EXIT_STOPPED, None
@@ -651,63 +689,57 @@ async def _consume(
     rng = random.Random()
     commits = Commits(consumer, config, rng)
     paused_for_commit = False
-    try:
-        consumer.subscribe([config.topic], listener=_AssignmentLogger(state, commits.pending))
-        logging_setup.warn_if_version_unknown(log)
-        announce_start(log, config)
-        while not stop.is_set() and reason is None:
-            if reconciler is not None and reconciler.refusal is not None:
-                # The reconciler's connection was refused the role: configuration, as on ours (D-109).
-                code, reason = EXIT_CONFIG, "config_invalid"
-                break
-            now = time.monotonic_ns()
-            if commits.pending:
-                await commits.recommit_due(now)
-            if commits.pending:
-                # A commit is pending (D-109): no new records until it lands, but keep polling,
-                # paused, so the member stays in the group (getmany is what max.poll.interval counts).
+    consumer.subscribe([config.topic], listener=_AssignmentLogger(state, commits.pending))
+    logging_setup.warn_if_version_unknown(log)
+    announce_start(log, config)
+    while not stop.is_set() and reason is None:
+        if reconciler is not None and reconciler.refusal is not None:
+            # The reconciler's connection was refused the role: configuration, as on ours (D-109).
+            code, reason = EXIT_CONFIG, "config_invalid"
+            break
+        now = time.monotonic_ns()
+        if commits.pending:
+            await commits.recommit_due(now)
+        if commits.pending:
+            # A commit is pending (D-109): no new records until it lands, but keep polling,
+            # paused, so the member stays in the group (getmany is what max.poll.interval counts).
+            assigned = consumer.assignment()
+            if assigned:
+                consumer.pause(*assigned)
+            paused_for_commit = True
+        else:
+            if paused_for_commit:
+                in_backoff = state.scheduled()
+                resumable = [tp for tp in consumer.assignment() if tp not in in_backoff]
+                if resumable:
+                    consumer.resume(*resumable)
+                paused_for_commit = False
+            due = state.due(now)
+            if due:
                 assigned = consumer.assignment()
-                if assigned:
-                    consumer.pause(*assigned)
-                paused_for_commit = True
-            else:
-                if paused_for_commit:
-                    in_backoff = state.scheduled()
-                    resumable = [tp for tp in consumer.assignment() if tp not in in_backoff]
-                    if resumable:
-                        consumer.resume(*resumable)
-                    paused_for_commit = False
-                due = state.due(now)
-                if due:
-                    assigned = consumer.assignment()
-                    resumable = [tp for tp in due if tp in assigned]
-                    if resumable:
-                        consumer.resume(*resumable)
-            wait = _wait_ms(now, commits.pending.next_due_ns(), None if commits.pending else state.next_due_ns())
-            batches = await consumer.getmany(timeout_ms=wait)
-            for tp, records in batches.items():
-                for record in records:
-                    if stop.is_set():
-                        break
-                    _escape_run(config, record)
-                    result = await _step(
-                        record, tp, session=session, consumer=consumer, config=config, state=state, commits=commits,
-                        dlq=dlq, rng=rng, invalidator=invalidator,
-                    )
-                    if result is Step.FATAL:
-                        code, reason = EXIT_PROCESSING_ERROR, "processing_failed"
-                        break
-                    if result is Step.REFUSED:
-                        code, reason = EXIT_CONFIG, "config_invalid"
-                        break
-                    if result is Step.RETRY:
-                        # The partition's other fetched records are dropped; they come again later.
-                        break
-                if reason is not None or stop.is_set():
+                resumable = [tp for tp in due if tp in assigned]
+                if resumable:
+                    consumer.resume(*resumable)
+        wait = _wait_ms(now, commits.pending.next_due_ns(), None if commits.pending else state.next_due_ns())
+        batches = await consumer.getmany(timeout_ms=wait)
+        for tp, records in batches.items():
+            for record in records:
+                if stop.is_set():
                     break
-    finally:
-        # With auto-commit off, stop() commits nothing; it leaves the group so others take over fast.
-        await consumer.stop()
-        await dlq.stop()
-        await session.close()
+                _escape_run(config, record)
+                result = await _step(
+                    record, tp, session=session, consumer=consumer, config=config, state=state, commits=commits,
+                    dlq=dlq, rng=rng, invalidator=invalidator,
+                )
+                if result is Step.FATAL:
+                    code, reason = EXIT_PROCESSING_ERROR, "processing_failed"
+                    break
+                if result is Step.REFUSED:
+                    code, reason = EXIT_CONFIG, "config_invalid"
+                    break
+                if result is Step.RETRY:
+                    # The partition's other fetched records are dropped; they come again later.
+                    break
+            if reason is not None or stop.is_set():
+                break
     return code, reason

@@ -16,8 +16,8 @@ checked as settlement_worker, never the consumer's). Its first run is at start, 
 RECONCILE_INTERVAL_MS after the last one ended, so runs never overlap. A failed run logs
 reconciliation_failed and never affects the consumer; a run that finds its connection closed drops it
 and the next run reconnects. A role refusal on its connection is configuration: config_invalid, and the
-worker exits 2 (D-109). On stop the task is cancelled and awaited for at most STOP_TIMEOUT_SECONDS;
-its connection is terminated, never closed.
+worker exits 2 (D-109). On stop the task is cancelled and awaited until the
+worker's shutdown deadline (D-179); its connection is terminated, never closed.
 
 With a lease (D-144: REDIS_URL and RECONCILE_INTERVAL_MS both set), each tick first tries it, before any DB
 call for that run: acquired runs; held skips (reconciliation_skipped, runs_total{result="skipped"}, no DB
@@ -25,6 +25,7 @@ call); unavailable runs anyway (reconciliation_lock_unavailable, WARNING). See r
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -39,7 +40,8 @@ from settlement_worker import db, events, failures, metrics, reconcile_lease, ti
 from settlement_worker.money import InvalidAmount
 
 APPLICATION_NAME = "settlement-worker-reconcile"
-STOP_TIMEOUT_SECONDS = 5
+
+_log = logging.getLogger(__name__)
 
 SNAPSHOT_SQL = """
 WITH per_account AS (
@@ -205,6 +207,15 @@ class Reconciler:
         finally:
             self.close()
 
+    async def stop(self, task: asyncio.Task, timeout: float) -> None:
+        """Cancels run_forever()'s task and waits at most timeout seconds; then the connection is terminated under
+        it. asyncio.wait never raises the task's CancelledError, so nothing here catches it."""
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        if not done:
+            _log.warning("reconciler not stopped before the shutdown deadline")
+        self.close()
+
     def close(self) -> None:
         """Terminates the connection, never waiting on the server."""
         if self._conn is not None:
@@ -309,10 +320,3 @@ class Reconciler:
             evaluation.escrow_drift,
             evaluation.result,
         )
-
-
-async def stop(task: asyncio.Task) -> None:
-    """Cancels the task and waits at most STOP_TIMEOUT_SECONDS; asyncio.wait never raises the task's
-    CancelledError, so nothing here catches it."""
-    task.cancel()
-    await asyncio.wait({task}, timeout=STOP_TIMEOUT_SECONDS)

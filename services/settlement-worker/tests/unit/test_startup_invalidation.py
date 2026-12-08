@@ -24,7 +24,7 @@ class FakeSession:
     async def open(self):
         return None
 
-    async def close(self):
+    async def close(self, timeout):
         self.closed_calls += 1
 
 

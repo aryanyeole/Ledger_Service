@@ -20,6 +20,9 @@ group at the topic's end offsets (fresh_group, D-123), so it sees only the recor
 (g) A stop while the DB is paused and the connection is idle: the final close is bounded by the
     command timeout (then terminated), so the worker still stops cleanly: worker_stopped, exit 0,
     no processing_failed, no traceback.
+(h) A stop while the DB and the broker are both paused: leaving the group and closing the connection
+    each wait for a server that doesn't answer, and share one 5 s deadline (D-179, BUG-021). Exit 0
+    within 5 s plus MARGIN_S, and the connection is terminated, not left open.
 """
 
 import sys
@@ -273,3 +276,29 @@ def test_a_stop_while_the_database_is_paused_exits_0_within_the_bound(fm):
     assert stderr == "", stderr[-3000:]
     # A library's traceback would be a framework line on stdout (D-178).
     assert [e for e in w.lines() if "stack_trace" in e] == []
+
+
+# (h)
+DEADLINE_S = 5
+# Noticing the stop (a 500 ms poll), ending the event loop and the interpreter. A limit per close would take 10 s.
+MARGIN_S = 3
+
+
+def test_a_stop_while_the_broker_and_the_database_are_paused_meets_one_deadline(fm):
+    group = fresh_group(fm, "conn-stop-both-paused")
+    with worker(fm, group, PYTHONWARNINGS="always::ResourceWarning") as w:
+        wait_idle(fm, w, group)
+        with Paused(fm, broker=True):
+            stopped_at = time.monotonic()
+            code = w.stop(timeout=90)  # wait past the bound, so a hang shows as a measured miss
+            stop_s = time.monotonic() - stopped_at
+
+    print(f"STOP_WHILE_BOTH_PAUSED stop_s={stop_s:.2f} bound_s={DEADLINE_S + MARGIN_S}")
+    assert code == 0, w.diagnostics()
+    assert stop_s <= DEADLINE_S + MARGIN_S, w.diagnostics()
+    assert [e["event"] for e in w.lines() if e["event"] is not None][-1] == "worker_stopped", w.diagnostics()
+    assert w.stderr_path.read_text(encoding="utf-8") == ""
+    framework = [e["message"] for e in w.lines() if e["event"] is None]
+    assert "Kafka consumer not closed before the shutdown deadline" in framework, framework
+    assert "DB connection not closed (TimeoutError): terminated" in framework, framework
+    assert [m for m in framework if "unclosed connection" in m] == []  # asyncpg's: neither closed nor terminated
