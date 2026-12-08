@@ -86,18 +86,33 @@ def test_broker_lost_between_the_producer_and_the_consumer(migrated_db, kafka, t
     assert _leaks(w) == []
 
 
-@pytest.mark.parametrize("fault", ["system-accounts", "reconciler", "producer"])
+@pytest.mark.parametrize("fault", ["system-accounts", "reconciler", "producer", "producer-start"])
 def test_an_unexpected_error_during_startup(migrated_db, tmp_path, fault):
     w = _run(migrated_db, tmp_path, STARTUP_FAULT=fault)
     _assert_exit(w, 1, "worker_crashed", "RuntimeError: startup fault")
     assert _leaks(w) == []
 
 
-def test_malformed_broker_address(migrated_db, tmp_path):
-    """aiokafka rejects the address when the producer starts, with a ValueError rather than a KafkaError."""
-    w = _run(migrated_db, tmp_path, broker="localhost:notaport")
-    _assert_exit(w, 1, "worker_crashed", "ValueError: ")
-    assert _leaks(w) == []
+@pytest.mark.parametrize(
+    "broker",
+    [
+        "broker.invalid",
+        "broker.invalid:0",
+        "broker.invalid:notaport",
+        "kafka://broker.invalid:9092",
+        "user:hunter2@broker.invalid:9092",
+        "broker.invalid:9092,,broker.invalid:9093",
+        "broker..invalid:9092",
+    ],
+)
+def test_malformed_broker_address(migrated_db, tmp_path, broker):
+    """Configuration (D-109, BUG-022): exit 2 before anything is opened, with config_invalid as the only line. A
+    worker that accepted the value couldn't harm a local broker: .invalid never resolves, and aiokafka reads the empty
+    entry as this machine's port 9092, where the topic isn't the real one."""
+    w = _run(migrated_db, tmp_path, broker=broker, LEDGER_PAYMENTS_TOPIC="startup-cleanup")
+    _assert_exit(w, 2, "config_invalid", "KAFKA_BOOTSTRAP_SERVERS ")
+    assert len(w.lines()) == 1, w.diagnostics()
+    assert "hunter2" not in w.diagnostics()
 
 
 def test_two_hanging_closes_share_one_deadline(migrated_db, tmp_path):

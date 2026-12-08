@@ -38,7 +38,8 @@
 | BUG-019 | 2026-12-06 18:28 | M6 | A malformed X-Api-Key header line is logged verbatim by Tomcat, key included | D-049 (component: ledger-api) | fixed | 230b86f (PR #93) |
 | BUG-020 | 2026-12-07 13:25 | M6 | A worker that can't reach the broker at startup never closes its Kafka consumer, and aiokafka logs an error about it | none (component: settlement-worker) | fixed | bb5587e (PR #96) |
 | BUG-021 | 2026-12-07 14:16 | M6 | A running worker told to stop while the broker doesn't answer takes 40 s to exit | none (component: settlement-worker) | fixed | 9a23381 (PR #96) |
-| BUG-022 | 2026-12-07 14:15 | M6 | A malformed KAFKA_BOOTSTRAP_SERVERS crashes the worker with exit 1 instead of config_invalid, exit 2 | none (component: settlement-worker) | open | |
+| BUG-022 | 2026-12-07 14:15 | M6 | A malformed KAFKA_BOOTSTRAP_SERVERS crashes the worker with exit 1 instead of config_invalid, exit 2 | none (component: settlement-worker) | fixed | b204282 (PR #97) |
+| BUG-023 | 2026-12-07 18:16 | M6 | POSTGRES_HOST or WORKER_METRICS_HOST with an empty host label crashes the worker with exit 1 | none (component: settlement-worker) | open | |
 
 ---
 
@@ -1171,19 +1172,52 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Regression test:** `test_connection_loss.py::test_a_stop_while_the_broker_and_the_database_are_paused_meets_one_deadline` (case h). Red before the fix (2026-12-07 17:35, `assert 45.72009770013392 <= (5 + 3)`); green after, 5.28 s.
 - **Decision Log impact:** new row D-179.
 - **Summary (one sentence):** A stop waited up to 40 s for a broker that didn't answer; the whole shutdown now has one 5 s deadline.
-- **Notes:**
+- **Notes:** with the broker paused, a stop doesn't complete LeaveGroup: the broker drops the member on heartbeat expiration, so the partitions move after the session timeout, and an uncommitted record is redelivered and goes through dedup (the heartbeat expiration was observed in 3 runs on main after #96, with an idle worker, so without a redelivery).
 
 ---
 
 ### BUG-022 — A malformed KAFKA_BOOTSTRAP_SERVERS crashes the worker with exit 1 instead of config_invalid, exit 2
 
 - **Found:** 2026-12-07 14:15 · M6 · Task T2c · branch `m6/t2c-bug-020-startup-cleanup` (the behaviour is on `main`: measured at `b70a579`)
-- **Status:** open
+- **Status:** fixed
 - **Component:** settlement-worker
 - **Property / invariant touched:** none of 1–7. D-109: bad configuration exits 2.
 - **Symptom:** with `KAFKA_BOOTSTRAP_SERVERS=localhost:notaport` the worker exits 1 with `worker_crashed`, error `ValueError: invalid literal for int() with base 10: 'notaport'`. Expected: `config_invalid` and exit 2.
+  The red run on `main`'s code (18:14) showed two more symptoms, both with exit 1 and `broker_unavailable`:
+  - With user info in the value, the password is in the log:
+    ```
+    Unable connect to "user:hunter2@broker.invalid:9092": [Errno 11003] getaddrinfo failed
+    broker_unavailable: KafkaConnectionError: Unable to bootstrap from [('user:hunter2@broker.invalid', 9092, <AddressFamily.AF_UNSPEC: 0>)]
+    ```
+  - With an empty entry (`broker.invalid:9092,,broker.invalid:9093`), the worker tries port 9092 on its own machine:
+    ```
+    Unable connect to ":9092": [WinError 1225] The remote computer refused the network connection
+    ```
 - **How detected:** manual check, the T2c audit of the worker's startup exits.
 - **Reproduction:** start the worker with that value and a reachable database.
+- **Time to diagnose:** none needed beyond the first run: the traceback ends in aiokafka's address parsing.
+- **Root cause:** `Config.from_env` only required `KAFKA_BOOTSTRAP_SERVERS` to be non-empty. aiokafka parses it later, when the DLQ producer starts, after the DB connection and `/metrics` are open. A port that isn't a number raises `ValueError`, which nothing there treats as configuration. Other malformed values were used as they were and ended as `broker_unavailable`, exit 1.
+- **Why it wasn't caught earlier:** the configuration tests had no case for this variable.
+- **Fix:** the configuration checks the format and refuses anything else with `config_invalid`, exit 2, before anything is opened. The message never echoes the value. Commit `b204282` on `m6/t2e-bug-022-bootstrap-config` · PR #97.
+- **Regression test:** `test_startup_cleanup.py::test_malformed_broker_address` (7 values, real worker processes) and `test_config.py::test_bootstrap_servers_rejected`; `test_bootstrap_servers_value_is_never_printed` covers the password. Red on `3211f55`'s code (2026-12-07 18:14): 29 failed, every worker process with `assert 1 == 2`. Green with the fix.
+- **Decision Log impact:** new row D-180.
+- **Summary (one sentence):** A malformed broker list got past the configuration check and failed later with exit 1; it is now refused when the configuration loads, with exit 2.
+- **Notes:**
+
+---
+
+### BUG-023 — POSTGRES_HOST or WORKER_METRICS_HOST with an empty host label crashes the worker with exit 1
+
+- **Found:** 2026-12-07 18:16 · M6 · Task T2e · branch `m6/t2e-bug-022-bootstrap-config` (the branch doesn't change how either variable is handled, so `main` at `3211f55` does the same)
+- **Status:** open
+- **Component:** settlement-worker
+- **Property / invariant touched:** none of 1–7. D-109: bad configuration exits 2. D-113: a metrics host that can't be bound is invalid configuration.
+- **Symptom:** with either variable set to `a..invalid`, the worker exits 1 with `worker_crashed`:
+  ```
+  UnicodeEncodeError: 'idna' codec can't encode character '\x2e' in position 2: label empty
+  ```
+- **How detected:** manual check, while fixing BUG-022, which had the same crash for `KAFKA_BOOTSTRAP_SERVERS`. `REDIS_URL` doesn't have it.
+- **Reproduction:** start the worker with `WORKER_METRICS_HOST=a..invalid` and a reachable database.
 - **Time to diagnose:**
 - **Root cause:**
 - **Why it wasn't caught earlier:**

@@ -430,6 +430,81 @@ def test_malformed_redis_url_exits_2():
     assert lines[0]["error"] == "REDIS_URL must not contain user info"
     assert "hunter2" not in result.stdout + result.stderr
 
+
+# KAFKA_BOOTSTRAP_SERVERS (D-180, BUG-022).
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "localhost:9092",
+        "127.0.0.1:1",
+        "ledger_kafka-1:65535",
+        "kafka.example.com.:9092",
+        "[::1]:9092",
+        "a:9092,b:9093",
+        "a:9092, b:9093",
+    ],
+)
+def test_bootstrap_servers_accepted(raw):
+    assert Config.from_env(_env(KAFKA_BOOTSTRAP_SERVERS=raw)).bootstrap_servers == raw
+
+
+@pytest.mark.parametrize(
+    ("raw", "rule"),
+    [
+        ("localhost", "entries must be host:port"),
+        ("localhost:", "entries must be host:port"),
+        ("localhost:notaport", "entries must be host:port"),
+        ("localhost:-1", "entries must be host:port"),
+        ("localhost:9092/x", "entries must be host:port"),
+        ("localhost:\u0669\u0660\u0669\u0662", "entries must be host:port"),
+        ("localhost:0", "port must be 1-65535"),
+        ("localhost:65536", "port must be 1-65535"),
+        ("kafka://localhost:9092", "must not have a scheme"),
+        ("PLAINTEXT://localhost:9092", "must not have a scheme"),
+        ("user@localhost:9092", "must not contain user info"),
+        ("user:hunter2@localhost:9092", "must not contain user info"),
+        (",", "has an empty entry"),
+        ("a:9092,", "has an empty entry"),
+        ("a:9092, ,b:9092", "has an empty entry"),
+        (":9092", "has an invalid host"),
+        ("a b:9092", "has an invalid host"),
+        ("a..b:9092", "has an invalid host"),
+        (f"{'a' * 64}:9092", "has an invalid host"),
+        ("::1:9092", "has an invalid host"),
+        ("[localhost]:9092", "has an invalid host"),
+        ("a:9092,b", "entries must be host:port"),
+    ],
+)
+def test_bootstrap_servers_rejected(raw, rule):
+    """The message names the variable and the rule, and never echoes the value."""
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env(_env(KAFKA_BOOTSTRAP_SERVERS=raw))
+    assert str(caught.value) == f"KAFKA_BOOTSTRAP_SERVERS {rule}"
+
+
+@pytest.mark.parametrize(
+    ("raw", "rule"),
+    [
+        ("user:secret@host:9092", "must not contain user info"),
+        ("user:secret@host", "must not contain user info"),
+        ("kafka://user:secret@host:9092", "must not have a scheme"),
+        ("host:secret", "entries must be host:port"),
+    ],
+)
+def test_bootstrap_servers_value_is_never_printed(raw, rule):
+    """The whole output of a real worker process (BUG-022: the password used to reach the log)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "REDIS_"))}
+    env.update(_env(WORKER_METRICS_PORT="0", KAFKA_BOOTSTRAP_SERVERS=raw))
+    result = subprocess.run(
+        [sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA},
+        timeout=30,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    [line] = [json.loads(line) for line in result.stdout.splitlines()]
+    assert (line["event"], line["error"]) == ("config_invalid", f"KAFKA_BOOTSTRAP_SERVERS {rule}")
+    assert [text for text in (result.stdout + result.stderr).splitlines() if "secret" in text] == []
+
+
 # RECONCILE_LOCK_TTL_MS (D-144): read only while the lease is active (REDIS_URL and RECONCILE_INTERVAL_MS both set),
 # default = the interval, and at least 2 x WORKER_DB_COMMAND_TIMEOUT_MS + RECONCILE_STATEMENT_TIMEOUT_MS.
 LEASE = {"REDIS_URL": "redis://localhost:6379", "RECONCILE_INTERVAL_MS": "60000"}

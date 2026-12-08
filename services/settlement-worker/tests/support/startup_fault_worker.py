@@ -39,6 +39,7 @@ FAULTS = {
     "system-accounts": (settlement, "system_account_ids", _raise_async),
     "reconciler": (reconcile, "Reconciler", _raise),
     "producer": (dlq, "DlqProducer", _raise),
+    "producer-start": (dlq.DlqProducer, "start", _raise_async),
     "consumer-start": (AIOKafkaConsumer, "start", _connect_then_fail),
     "closes-hang": (AIOKafkaConsumer, "stop", _hang, dlq.DlqProducer, "stop", _hang),
 }
