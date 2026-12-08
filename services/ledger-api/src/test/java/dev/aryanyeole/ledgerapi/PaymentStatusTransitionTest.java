@@ -243,7 +243,8 @@ class PaymentStatusTransitionTest {
 
 		assertThat((Throwable) e).as("ledger_api_owner: %s must be rejected by the statement", deletion).isNotNull();
 		ServerErrorMessage server = rootError(e, Role.OWNER, RESTRICT_VIOLATION);
-		assertThat(server.getMessage()).as("ledger_api_owner: server message").isEqualTo("payments is append-only");
+		assertThat(server.getMessage()).as("ledger_api_owner: server message")
+			.isEqualTo("payments does not allow " + deletion.sql.substring(0, deletion.sql.indexOf(' ')));
 		assertThat(read(before.id())).as("ledger_api_owner: payment after %s", deletion).isEqualTo(before);
 		assertThat(paymentCount()).as("ledger_api_owner: payments after %s", deletion).isEqualTo(countBefore);
 	}

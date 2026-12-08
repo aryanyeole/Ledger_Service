@@ -616,6 +616,22 @@ class DbRolePrivilegesTest {
 		}
 	}
 
+	// V17 replaced forbid_mutation() (D-158): its owner, grants (none beyond the default) and settings
+	// are V3's. Passes at -Dspring.flyway.target=16 too, which is what shows they didn't change.
+	@Test
+	void forbidMutationKeepsItsOwnerGrantsAndSearchPath() throws SQLException {
+		try (Connection conn = connect(Role.APP);
+				Statement st = conn.createStatement();
+				ResultSet rs = st.executeQuery("""
+						SELECT pg_get_userbyid(proowner), proacl::text, array_to_string(proconfig, ';')
+						FROM pg_proc WHERE oid = 'public.forbid_mutation()'::regprocedure""")) {
+			assertThat(rs.next()).isTrue();
+			assertThat(rs.getString(1)).as("forbid_mutation: owner").isEqualTo(Role.OWNER.dbRole);
+			assertThat(rs.getString(2)).as("forbid_mutation: ACL").isNull();
+			assertThat(rs.getString(3)).as("forbid_mutation: settings").isEqualTo(SEARCH_PATH);
+		}
+	}
+
 	// H2: negative control for H's exact sets (D-060). As the owner, in a transaction that is
 	// rolled back, add a trigger function without a pinned search_path and a trigger using it:
 	// the check must report both, and the function as unhardened. After the rollback the

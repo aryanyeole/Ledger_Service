@@ -118,6 +118,10 @@ class EntriesAppendOnlyTest {
 			this.tables = Set.of(tables);
 		}
 
+		String operation() {
+			return this.sql.substring(0, this.sql.indexOf(' '));
+		}
+
 	}
 
 	record Posting(long transactionId, long entryId, long externalId, long customerId) {
@@ -169,7 +173,9 @@ class EntriesAppendOnlyTest {
 		assertThat((Throwable) e).as("%s: %s must be rejected by the statement itself", Role.OWNER.dbRole, attempt)
 			.isNotNull();
 		assertRootError(e, Role.OWNER, RESTRICT_VIOLATION,
-				attempt.tables.stream().map((table) -> table + " is append-only").collect(Collectors.toSet()));
+				attempt.tables.stream()
+					.map((table) -> table + " does not allow " + attempt.operation())
+					.collect(Collectors.toSet()));
 		assertUnchanged(Role.OWNER, attempt.name(), before, snapshot(posting));
 	}
 
