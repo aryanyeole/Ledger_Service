@@ -1,10 +1,11 @@
 """The worker's configuration, from the environment (D-081, D-085, D-091, D-108, D-109, D-111, D-112, D-113,
-D-114, D-125, D-129, D-137, D-144, D-148, D-152, D-159).
+D-114, D-125, D-129, D-137, D-144, D-148, D-152, D-159, D-180).
 
 Names follow .env.example where it has them. Anything invalid is a ConfigError, and the worker
 refuses to start (exit 2). The password is never part of an error message or the repr.
 """
 
+import ipaddress
 import os
 import re
 import urllib.parse
@@ -40,6 +41,9 @@ INVALIDATION_OFF = "off"
 INVALIDATION_NO_REDIS = "no_redis"
 
 _TOPIC_NAME = re.compile(r"[a-zA-Z0-9._-]{1,249}")
+# Labels of 1-63 characters: Python's IDNA encoder raises a plain UnicodeError on an empty or longer one. "_" is
+# there for container names.
+_HOST_NAME = re.compile(r"[a-zA-Z0-9_-]{1,63}(\.[a-zA-Z0-9_-]{1,63})*\.?")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
@@ -73,6 +77,38 @@ def redis_address(url: str) -> tuple[str, int]:
     if parts.query or parts.fragment or "?" in raw or "#" in raw:
         raise ConfigError("REDIS_URL must not have a query or fragment")
     return parts.hostname, REDIS_DEFAULT_PORT if port is None else port
+
+
+def _check_bootstrap_servers(servers: str) -> None:
+    """KAFKA_BOOTSTRAP_SERVERS (D-180): a comma-separated list of host:port, port 1-65535, no scheme or user info;
+    an IPv6 host is in brackets. Like redis_address, the message names the rule and never echoes the value."""
+    for entry in servers.split(","):
+        host, _, port = entry.strip().rpartition(":")
+        if not entry.strip():
+            rule = "has an empty entry"
+        elif "://" in entry:
+            rule = "must not have a scheme"
+        elif "@" in entry:
+            rule = "must not contain user info"
+        elif ":" not in entry or not re.fullmatch(r"[0-9]+", port):
+            rule = "entries must be host:port"
+        elif len(port) > 5 or not 1 <= int(port) <= 65535:
+            rule = "port must be 1-65535"
+        elif not _is_host(host):
+            rule = "has an invalid host"
+        else:
+            continue
+        raise ConfigError(f"KAFKA_BOOTSTRAP_SERVERS {rule}")
+
+
+def _is_host(host: str) -> bool:
+    if not (host.startswith("[") and host.endswith("]")):
+        return _HOST_NAME.fullmatch(host) is not None
+    try:
+        ipaddress.IPv6Address(host[1:-1])
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -197,6 +233,8 @@ class Config:
                 f"WORKER_LOCK_TIMEOUT_MS ({lock_timeout_ms})"
             )
         jitter = env.get("WORKER_RETRY_JITTER", "1")
+        bootstrap_servers = text("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+        _check_bootstrap_servers(bootstrap_servers)
         # Dead letters (D-111): Kafka's topic naming rule, and never the topic being consumed.
         topic = text("LEDGER_PAYMENTS_TOPIC", "ledger.payments.v1")
         dlq_topic = text("WORKER_DLQ_TOPIC", "ledger.payments.dlq.v1")
@@ -243,7 +281,7 @@ class Config:
             postgres_port=integer("POSTGRES_PORT", "5433", 1, 65535),
             postgres_db=text("POSTGRES_DB", "ledger"),
             worker_password=password,
-            bootstrap_servers=text("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+            bootstrap_servers=bootstrap_servers,
             topic=topic,
             consumer_group=text("WORKER_CONSUMER_GROUP", "settlement-worker"),
             session_timeout_ms=session,
