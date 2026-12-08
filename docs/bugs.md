@@ -37,7 +37,7 @@
 | BUG-018 | 2026-12-05 13:30 | M5 | The cache benchmark's evidence files can't give two of the report's §8.7 metrics: the judged-only hit rate and stale hits by account role | none (component: cache benchmark, `infra/k6/cache-benchmark.js`) | fixed | 3bac53f (PR #89) |
 | BUG-019 | 2026-12-06 18:28 | M6 | A malformed X-Api-Key header line is logged verbatim by Tomcat, key included | D-049 (component: ledger-api) | fixed | 230b86f (PR #93) |
 | BUG-020 | 2026-12-07 13:25 | M6 | A worker that can't reach the broker at startup never closes its Kafka consumer, and aiokafka logs an error about it | none (component: settlement-worker) | fixed | bb5587e (PR #96) |
-| BUG-021 | 2026-12-07 14:16 | M6 | A running worker told to stop while the broker doesn't answer takes 40 s to exit | none (component: settlement-worker) | open | |
+| BUG-021 | 2026-12-07 14:16 | M6 | A running worker told to stop while the broker doesn't answer takes 40 s to exit | none (component: settlement-worker) | fixed | 9a23381 (PR #96) |
 | BUG-022 | 2026-12-07 14:15 | M6 | A malformed KAFKA_BOOTSTRAP_SERVERS crashes the worker with exit 1 instead of config_invalid, exit 2 | none (component: settlement-worker) | open | |
 
 ---
@@ -1143,9 +1143,9 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   | Unexpected error creating the DLQ producer | consumer, DB connection |
   | Unreachable DB, refused role, metrics port in use | nothing |
 - **Why it wasn't caught earlier:** the tests of this path checked the exit code and the events, which were right. aiokafka's line went to stderr, and ResourceWarnings are off by default.
-- **Fix:** each resource is registered for release as soon as it exists (`contextlib.AsyncExitStack` in `run()` and `_consume`), so every exit after that releases it. Each close is limited to `CLOSE_TIMEOUT_SECONDS` (5); one that fails or runs out of time is logged and the rest still run. Commit `bb5587e` on `m6/t2c-bug-020-startup-cleanup` · PR #96.
-- **Regression test:** `tests/integration/test_startup_cleanup.py` (real worker processes with ResourceWarnings on), and `test_worker_stdlib_logging.py` without its BUG-020 filter. Red on `b70a579`'s code: 8 failed, 3 passed (the 3 exits that left nothing open). Green with the fix. `tests/unit/test_bounded_close.py` covers the time limit.
-- **Decision Log impact:** a row for the close timeout is proposed in the PR.
+- **Fix:** each resource is registered for release as soon as it exists (`_Resources` in `consumer.py`), so every exit after that releases it. All closes share one 5 s deadline; one that fails or runs out of time is logged and the rest still run. Commits `bb5587e` and `9a23381` (the shared deadline, replacing 5 s per close) on `m6/t2c-bug-020-startup-cleanup` · PR #96.
+- **Regression test:** `tests/integration/test_startup_cleanup.py` (real worker processes with ResourceWarnings on), and `test_worker_stdlib_logging.py` without its BUG-020 filter. Red on `b70a579`'s code: 8 failed, 3 passed (the 3 exits that left nothing open). Green with the fix. `tests/unit/test_bounded_close.py` covers the deadline.
+- **Decision Log impact:** new row D-179.
 - **Summary (one sentence):** A worker that failed during startup left its Kafka consumer, and on unexpected errors also its DB connection and other resources, unclosed; every startup exit now releases all of them within a time limit.
 - **Notes:** the audit also found BUG-021 and BUG-022.
 
@@ -1154,7 +1154,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-021 — A running worker told to stop while the broker doesn't answer takes 40 s to exit
 
 - **Found:** 2026-12-07 14:16 · M6 · Task T2c · branch `m6/t2c-bug-020-startup-cleanup` (the behaviour is on `main`: measured at `b70a579`)
-- **Status:** open
+- **Status:** fixed
 - **Component:** settlement-worker (`consumer.py`, `_consume`)
 - **Property / invariant touched:** none of 1–7. The exit code (0) and `worker_stopped` are right.
 - **Symptom:** the exit took 40.8 s, against 1.1 s with the broker answering:
@@ -1164,13 +1164,13 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   ```
 - **How detected:** manual check, the T2c audit of how the worker closes its resources.
 - **Reproduction:** start the worker, wait for `partitions_assigned`, `docker pause` the broker, then stop the worker.
-- **Time to diagnose:**
-- **Root cause:**
-- **Why it wasn't caught earlier:**
-- **Fix:**
-- **Regression test:**
-- **Decision Log impact:**
-- **Summary (one sentence):**
+- **Time to diagnose:** none needed beyond the first run: the lines above name the request.
+- **Root cause:** `_consume`'s `finally` awaited `consumer.stop()` with no limit. aiokafka's `stop()` sends LeaveGroup and waits for the answer until its 40 s request timeout.
+- **Why it wasn't caught earlier:** the stop test with a paused server (`test_connection_loss.py`, case g) pauses only Postgres.
+- **Fix:** every close, the running consumer's included, is under one 5 s shutdown deadline (D-179). Commit `9a23381` on `m6/t2c-bug-020-startup-cleanup` · PR #96.
+- **Regression test:** `test_connection_loss.py::test_a_stop_while_the_broker_and_the_database_are_paused_meets_one_deadline` (case h). Red before the fix (2026-12-07 17:35, `assert 45.72009770013392 <= (5 + 3)`); green after, 5.28 s.
+- **Decision Log impact:** new row D-179.
+- **Summary (one sentence):** A stop waited up to 40 s for a broker that didn't answer; the whole shutdown now has one 5 s deadline.
 - **Notes:**
 
 ---
