@@ -39,7 +39,7 @@
 | BUG-020 | 2026-12-07 13:25 | M6 | A worker that can't reach the broker at startup never closes its Kafka consumer, and aiokafka logs an error about it | none (component: settlement-worker) | fixed | bb5587e (PR #96) |
 | BUG-021 | 2026-12-07 14:16 | M6 | A running worker told to stop while the broker doesn't answer takes 40 s to exit | none (component: settlement-worker) | fixed | 9a23381 (PR #96) |
 | BUG-022 | 2026-12-07 14:15 | M6 | A malformed KAFKA_BOOTSTRAP_SERVERS crashes the worker with exit 1 instead of config_invalid, exit 2 | none (component: settlement-worker) | fixed | b204282 (PR #97) |
-| BUG-023 | 2026-12-07 18:16 | M6 | POSTGRES_HOST or WORKER_METRICS_HOST with an empty host label crashes the worker with exit 1 | none (component: settlement-worker) | open | |
+| BUG-023 | 2026-12-07 18:16 | M6 | POSTGRES_HOST or WORKER_METRICS_HOST with an empty host label crashes the worker with exit 1 | none (component: settlement-worker) | fixed | 66eb19f (PR #98) |
 
 ---
 
@@ -1209,20 +1209,24 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-023 — POSTGRES_HOST or WORKER_METRICS_HOST with an empty host label crashes the worker with exit 1
 
 - **Found:** 2026-12-07 18:16 · M6 · Task T2e · branch `m6/t2e-bug-022-bootstrap-config` (the branch doesn't change how either variable is handled, so `main` at `3211f55` does the same)
-- **Status:** open
+- **Status:** fixed
 - **Component:** settlement-worker
 - **Property / invariant touched:** none of 1–7. D-109: bad configuration exits 2. D-113: a metrics host that can't be bound is invalid configuration.
 - **Symptom:** with either variable set to `a..invalid`, the worker exits 1 with `worker_crashed`:
   ```
   UnicodeEncodeError: 'idna' codec can't encode character '\x2e' in position 2: label empty
   ```
+  The red run of the T2f tests on `main`'s code (`40a3152`, 19:28) showed three more symptoms:
+  - `KAFKA_BOOTSTRAP_SERVERS=[::1%a..b]:9` still crashed the worker with exit 1: D-180's check accepted any IPv6 zone id.
+  - `WORKER_METRICS_HOST=http://user:secret@metrics.invalid` exited 2, but the error printed the value, password included.
+  - `REDIS_URL=redis://a..invalid:6379` was accepted, and the worker ran as if Redis were down.
 - **How detected:** manual check, while fixing BUG-022, which had the same crash for `KAFKA_BOOTSTRAP_SERVERS`. `REDIS_URL` doesn't have it.
 - **Reproduction:** start the worker with `WORKER_METRICS_HOST=a..invalid` and a reachable database.
-- **Time to diagnose:**
-- **Root cause:**
-- **Why it wasn't caught earlier:**
-- **Fix:**
-- **Regression test:**
-- **Decision Log impact:**
-- **Summary (one sentence):**
+- **Time to diagnose:** none needed beyond the first run: the cause was known from BUG-022.
+- **Root cause:** `Config.from_env` only required both values to be non-empty. Python encodes a host name with its IDNA codec before resolving it, and an empty or over-long label raises `UnicodeEncodeError`. That is a `ValueError`, not an `OSError`, so neither the DB connect nor the metrics bind treated it as a bad address.
+- **Why it wasn't caught earlier:** the configuration tests covered only an empty `WORKER_METRICS_HOST`, and BUG-022's fix covered only its own variable.
+- **Fix:** `POSTGRES_HOST`, `WORKER_METRICS_HOST`, `REDIS_URL`'s host and `KAFKA_BOOTSTRAP_SERVERS` go through one host check when the configuration loads, and IPv6 zone ids are refused. Commit `66eb19f` on `m6/t2f-bug-023-host-config` · PR #98.
+- **Regression test:** `tests/integration/test_host_settings.py` (real worker processes) and `test_config.py::test_host_rejected`. Red on `main`'s code: 6 of the 10 processes failed; the other 4 values were already refused. Green with the fix.
+- **Decision Log impact:** D-180 amended.
+- **Summary (one sentence):** A malformed host name in `POSTGRES_HOST` or `WORKER_METRICS_HOST` crashed the worker with exit 1; every host-valued setting is now checked when the configuration loads, with exit 2.
 - **Notes:**
