@@ -230,6 +230,25 @@ class RedisOutageTest {
 
 		List<Long> latencies = new ArrayList<>();
 		window(before, latencies, () -> raw(RedisCommands::flushall));
+		recoverFlushed(before);
+	}
+
+	// BUG-024: a Redis command that times out during the window leaves the gateway bypassing Redis for 1 s, and a
+	// read in that second is a bypass, not a miss. CLIENT PAUSE makes a real command time out, and it ends well
+	// inside the second.
+	@Test
+	void flushedRecoveryWaitsOutAGatewayBypass() throws Exception {
+		Prepared before = prepare();
+		raw(RedisCommands::flushall);
+		raw((r) -> r.clientPause(500));
+		assertThat(this.gateway.optional("GET", (r) -> r.get("ledger:test:bug-024")).available())
+			.as("a GET while Redis is paused")
+			.isFalse();
+		recoverFlushed(before);
+	}
+
+	private void recoverFlushed(Prepared before) {
+		RedisTestSupport.awaitGatewayReady(this.gateway);
 		recover(before, "flushed", false);
 	}
 
