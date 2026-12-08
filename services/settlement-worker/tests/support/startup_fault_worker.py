@@ -8,6 +8,7 @@ Launched from tests/ with: python -m support.startup_fault_worker
 """
 
 import asyncio
+import itertools
 import os
 import warnings
 
@@ -39,7 +40,7 @@ FAULTS = {
     "reconciler": (reconcile, "Reconciler", _raise),
     "producer": (dlq, "DlqProducer", _raise),
     "consumer-start": (AIOKafkaConsumer, "start", _connect_then_fail),
-    "consumer-close-hangs": (AIOKafkaConsumer, "stop", _hang),
+    "closes-hang": (AIOKafkaConsumer, "stop", _hang, dlq.DlqProducer, "stop", _hang),
 }
 
 
@@ -66,7 +67,8 @@ def main() -> int:
     metrics.start, redis_client.create = recording_start, recording_create
     fault = os.environ.get("STARTUP_FAULT")
     if fault:
-        setattr(*FAULTS[fault])
+        for patch in itertools.batched(FAULTS[fault], 3):
+            setattr(*patch)
     code = worker.main()
     if any(server.server.socket.fileno() != -1 for server in servers):
         warnings.warn("unclosed metrics server", ResourceWarning, stacklevel=1)

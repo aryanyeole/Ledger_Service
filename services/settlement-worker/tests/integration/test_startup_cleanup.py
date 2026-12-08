@@ -7,7 +7,7 @@ never reachable here; its client still has to be closed.
 
 import socket
 import sys
-import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -100,10 +100,18 @@ def test_malformed_broker_address(migrated_db, tmp_path):
     assert _leaks(w) == []
 
 
-def test_a_close_that_hangs_does_not_hang_the_exit(migrated_db, tmp_path):
-    started = time.monotonic()
-    w = _run(migrated_db, tmp_path, STARTUP_FAULT="consumer-close-hangs")
-    print(f"HUNG_CLOSE exit_s={time.monotonic() - started:.1f}")
+def test_two_hanging_closes_share_one_deadline(migrated_db, tmp_path):
+    """The consumer's and the producer's closes hang after a failed start (D-179): from the failed connection to the
+    process's end takes 5 s plus at most 3 (a limit per close would take 10), and the DB connection isn't left open."""
+    w = _run(migrated_db, tmp_path, STARTUP_FAULT="closes-hang")
+    exited = datetime.now(UTC)
     _assert_exit(w, 1, "worker_stopped", "broker_unavailable: ")
-    [line] = [e for e in w.lines() if e.get("logger") == "settlement_worker.consumer"]
-    assert (line["level"], line["message"]) == ("warning", "Kafka consumer not closed within 5 s")
+    [refused] = [e for e in w.lines() if e.get("logger") == "aiokafka"]
+    exit_s = (exited - datetime.fromisoformat(refused["timestamp"])).total_seconds()
+    print(f"HUNG_CLOSES exit_s={exit_s:.1f}")
+    assert exit_s <= 5 + 3, w.diagnostics()
+    messages = [e["message"] for e in w.lines() if e["event"] is None]
+    assert "Kafka consumer not closed before the shutdown deadline" in messages, messages
+    assert "DLQ producer not closed before the shutdown deadline" in messages, messages
+    assert "DB connection not closed (TimeoutError): terminated" in messages, messages
+    assert [m for m in messages if "unclosed connection" in m] == []  # asyncpg's: neither closed nor terminated

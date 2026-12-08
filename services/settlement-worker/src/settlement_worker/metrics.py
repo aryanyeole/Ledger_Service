@@ -103,7 +103,7 @@ class MetricsServer:
         closer.start()
         closer.join(timeout)
         if closer.is_alive():
-            _log.warning("metrics server not closed within %s s", timeout)
+            _log.warning("metrics server not closed before the shutdown deadline")
 
     def _close(self) -> None:
         self.server.shutdown()

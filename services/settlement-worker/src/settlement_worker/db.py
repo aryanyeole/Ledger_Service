@@ -11,12 +11,16 @@ server can't hold a reconnect for asyncpg's 60 s default. A lost connection is t
 close()d: close() waits on the server, and a paused or partitioned server doesn't answer.
 """
 
+import logging
+
 import asyncpg
 import structlog
 
 from settlement_worker import events
 
 ROLE = "settlement_worker"
+
+_log = logging.getLogger(__name__)
 
 
 class WorkerRoleError(RuntimeError):
@@ -138,12 +142,14 @@ class DbSession:
         )
         self._reconnects = 0
 
-    async def close(self) -> None:
-        """Bounded: close() with the command timeout, terminate() if it doesn't finish."""
+    async def close(self, timeout: float) -> None:
+        """Bounded by timeout (seconds) and the command timeout, whichever is shorter; a connection that isn't closed
+        by then is terminated (D-109, D-179)."""
         conn, self._conn = self._conn, None
         if conn is None:
             return
         try:
-            await conn.close(timeout=self._config.db_command_timeout_ms / 1000)
-        except Exception:  # noqa: BLE001 - a close that fails or times out is aborted
+            await conn.close(timeout=min(timeout, self._config.db_command_timeout_ms / 1000))
+        except Exception as ex:  # noqa: BLE001 - a close that fails or times out is aborted
             conn.terminate()
+            _log.warning("DB connection not closed (%s): terminated", type(ex).__name__)
