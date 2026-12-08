@@ -257,7 +257,7 @@ class ProcessedMessagesDedupTest {
 
 		assertThat((Throwable) e).as("ledger_api_owner: %s must be rejected by the statement", mutation).isNotNull();
 		assertThat(rootError(e, Role.OWNER, RESTRICT_VIOLATION).getMessage()).as("ledger_api_owner: server message")
-			.isEqualTo("processed_messages is append-only");
+			.isEqualTo("processed_messages does not allow " + mutation.sql.substring(0, mutation.sql.indexOf(' ')));
 		assertThat(rowCount(group, event)).as("ledger_api_owner: dedup row after %s", mutation).isEqualTo(1);
 	}
 
