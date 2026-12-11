@@ -7,18 +7,21 @@ instead of raising 40001), lock_timeout first:
   2. the conditional status change, the second dedup layer (spec §4). No row: an existing payment
      that isn't AUTHORIZED any more was already handled (the dedup row commits, no posting); no
      payment at all can't come from normal operation (D-077 commits both together), so it raises
-     and the whole transaction, dedup row included, rolls back;
+     and the whole transaction, dedup row included, rolls back. The UPDATE also returns how long
+     ago the payment was authorized, in integer microseconds on the DB clock (D-182);
   3. the event must agree with the payment row on customer, merchant, amount and fee; the posting
      always uses the row's values, never the event's;
   4. one ascending SELECT ... FOR UPDATE over exactly the accounts of the legs (invariant 4,
      D-075). Nothing before it locks an accounts row: the dedup insert and the payment update
-     touch no account, and the system account ids are read without a lock;
+     touch no account, and the system account ids are read without a lock. Its duration goes to
+     settlement_lock_wait_seconds, in memory (D-163);
   5. the PAYMENT_SETTLE or PAYMENT_RELEASE transaction, its entries in account-id order and the
      balances; the deferred trigger checks they sum to 0 at commit (invariant 1); entries are
      only ever inserted (invariant 2);
   6. the result event in the outbox (invariant 5): the relay publishes it.
 The processor's decision is an input: nothing inside the transaction awaits anything but Postgres.
-Money is Decimal throughout (invariant 3). Log events go out after the commit.
+Money is Decimal throughout (invariant 3). Log events and settlement_authorize_to_terminal_seconds
+(D-182) go out after the commit.
 """
 
 import enum
@@ -32,7 +35,7 @@ from decimal import Decimal
 import asyncpg
 import structlog
 
-from settlement_worker import events
+from settlement_worker import events, metrics
 from settlement_worker.envelope import FAILED, SETTLED, AuthorizedEvent
 from settlement_worker.money import to_api_string
 from settlement_worker.processor import Decision
@@ -46,9 +49,11 @@ _DEDUP = (
 )
 _TRANSITION = (
     "UPDATE payments SET status = $2 WHERE id = $1 AND status = 'AUTHORIZED' "
-    "RETURNING customer_account_id, merchant_account_id, amount, fee"
+    "RETURNING customer_account_id, merchant_account_id, amount, fee, "
+    "(extract(epoch from clock_timestamp() - created_at) * 1000000)::bigint AS authorized_us_ago"
 )
 _LOCK_ACCOUNTS = "SELECT id, balance FROM accounts WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE"
+_LOCK_NOT_AVAILABLE = "55P03"
 
 
 class Outcome(enum.StrEnum):
@@ -125,6 +130,7 @@ async def handle(
     not_authorized_status = None
     transaction_id = None
     lock_wait_ms = None
+    authorized_us_ago = None
     async with conn.transaction(isolation="read_committed"):
         # SET takes no bind parameters; set_config(..., true) is SET LOCAL.
         await conn.execute("SELECT set_config('lock_timeout', $1, true)", _lock_timeout(lock_timeout))
@@ -141,7 +147,10 @@ async def handle(
                     raise UnknownPayment(f"no payment {event.payment_id} for event {event.event_id}")
                 outcome = Outcome.PAYMENT_NOT_AUTHORIZED
             else:
-                payment = PaymentRow(**dict(row))
+                payment = PaymentRow(
+                    row["customer_account_id"], row["merchant_account_id"], row["amount"], row["fee"]
+                )
+                authorized_us_ago = row["authorized_us_ago"]
                 _check_matches(event, payment)
                 transaction_id, lock_wait_ms = await _post(conn, event, decision, payment)
                 await _append_result(conn, topic, event, decision, payment, transaction_id)
@@ -149,7 +158,9 @@ async def handle(
                     before_commit()
                 outcome =Outcome.SETTLED if decision is Decision.APPROVED else Outcome.RELEASED
 
-    # Committed.
+    # Committed. The terminal transition happened in this transaction, so it is observed once (D-182).
+    if outcome in (Outcome.SETTLED, Outcome.RELEASED):
+        metrics.HISTOGRAMS.reached_terminal(outcome.value, authorized_us_ago)
     base = {
         "event_id": str(event.event_id),
         "payment_id": str(event.payment_id),
@@ -193,15 +204,15 @@ async def _post(
     conn: asyncpg.Connection, event: AuthorizedEvent, decision: Decision, payment: PaymentRow
 ) -> tuple[int, int]:
     """The posting; returns its transaction id and the whole milliseconds spent in the lock statement
-    (report-only, D-087; integer nanoseconds, so no float is involved)."""
+    (report-only, D-087)."""
     escrow_id = await _system_account(conn, ESCROW_NAME)
     fees_id = await _system_account(conn, PLATFORM_FEES_NAME)
     posting = sorted(legs(decision, payment, escrow_id, fees_id))
     account_ids = [account for account, _ in posting]
 
-    started = time.perf_counter_ns()
-    locked = {r["id"]: r["balance"] for r in await conn.fetch(_LOCK_ACCOUNTS, account_ids)}
-    lock_wait_ms = (time.perf_counter_ns() - started) // 1_000_000
+    operation = metrics.SETTLE if decision is Decision.APPROVED else metrics.RELEASE
+    rows, lock_wait_ms = await lock_accounts(conn, operation, account_ids)
+    locked = {r["id"]: r["balance"] for r in rows}
     if set(locked) != set(account_ids):
         raise MissingAccount(f"accounts missing: {sorted(set(account_ids) - set(locked))}")
     # Under T10's negative control, its ballast payment (D-086) is what keeps a double-applied settle from tripping this.
@@ -225,6 +236,31 @@ async def _post(
     for account, delta in posting:
         await conn.execute("UPDATE accounts SET balance = balance + $2 WHERE id = $1", account, delta)
     return transaction_id, lock_wait_ms
+
+
+async def lock_accounts(
+    conn: asyncpg.Connection,
+    operation: str,
+    account_ids: list[int],
+    *,
+    clock: Callable[[], int] = time.perf_counter_ns,
+    histograms: metrics.WorkerHistograms | None = None,
+) -> tuple[list, int]:
+    """The one ascending FOR UPDATE (D-075, D-082), timed from just before it is sent until it returns or raises
+    55P03 (D-163). The interval goes to settlement_lock_wait_seconds in integer nanoseconds, before it is floored to
+    the whole milliseconds returned for lock_wait_ms; a statement that returns fewer rows is still acquired. Any other
+    failure isn't recorded. The observation is in memory, inside the caller's transaction (no network call)."""
+    histograms = histograms or metrics.HISTOGRAMS
+    started = clock()
+    try:
+        rows = await conn.fetch(_LOCK_ACCOUNTS, account_ids)
+    except asyncpg.PostgresError as ex:
+        if ex.sqlstate == _LOCK_NOT_AVAILABLE:
+            histograms.lock_waited(operation, metrics.TIMEOUT, clock() - started)
+        raise
+    elapsed = clock() - started
+    histograms.lock_waited(operation, metrics.ACQUIRED, elapsed)
+    return rows, elapsed // 1_000_000
 
 
 async def _append_result(

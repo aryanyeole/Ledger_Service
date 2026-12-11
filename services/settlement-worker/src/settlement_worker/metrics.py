@@ -2,9 +2,13 @@
 
 prometheus_client's own HTTP server, on its default registry, in a daemon thread. Application
 metrics are module-level collectors on that registry: RETRIES (D-108), DEAD_LETTERS (D-111),
-RECONCILE (D-116), BALANCE_INVALIDATIONS (D-152). The host and port reported are the ones the server actually bound
-(server_address), so port 0 works. Any OSError while binding, an unresolvable host included, is a
-MetricsBindError: the worker treats it as invalid configuration (exit 2).
+RECONCILE (D-116), BALANCE_INVALIDATIONS (D-152), HISTOGRAMS (D-162, D-163, D-182). The host and port reported are
+the ones the server actually bound (server_address), so port 0 works. Any OSError while binding, an unresolvable host
+included, is a MetricsBindError: the worker treats it as invalid configuration (exit 2).
+
+Histograms (D-162, D-182): classic buckets whose bounds are decimal strings, which prometheus_client converts itself;
+observations are integer nanoseconds or microseconds divided by an integer. So no float literal or float( call is
+needed (D-093), and no money value is ever observed. Every label combination exists from startup.
 
 A failed request is logged, not printed to stderr as the standard library's server would (D-178): a client
 that disconnected at debug, anything else at warning with its stack trace. Only this server instance is
@@ -19,7 +23,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from wsgiref.simple_server import WSGIServer
 
-from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, start_http_server
+from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, Histogram, start_http_server
+
+from settlement_worker import events, logging_setup
 
 # Exposed as settlement_retries_total; sqlstate is "" when the failure has none.
 RETRIES = Counter("settlement_retries", "Records scheduled for a retry in place (D-108)", ["error_class", "sqlstate"])
@@ -77,6 +83,68 @@ class ReconcileMetrics:
 
 RECONCILE = ReconcileMetrics()
 
+# D-162's bounds, in seconds. The lock-wait list is the same as ledger-api's ledger.db.lock.wait (D-163).
+LOCK_WAIT_BUCKETS = ("0.001", "0.0025", "0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5")
+RECORD_DURATION_BUCKETS = ("0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "30")
+AUTHORIZE_TO_TERMINAL_BUCKETS = ("0.5", "1", "2.5", "5", "10", "30", "60", "120", "300", "600", "1800")
+
+# settlement_lock_wait_seconds labels (D-163): settle for an approved payment, release for a declined one.
+SETTLE = "settle"
+RELEASE = "release"
+ACQUIRED = "acquired"
+TIMEOUT = "timeout"
+LOCK_OPERATIONS = (SETTLE, RELEASE)
+LOCK_OUTCOMES = (ACQUIRED, TIMEOUT)
+# settlement_authorize_to_terminal_seconds outcomes (D-182).
+TERMINAL_OUTCOMES = ("settled", "released")
+
+NANOS_PER_SECOND = 1_000_000_000
+MICROS_PER_SECOND = 1_000_000
+
+
+class WorkerHistograms:
+    """The worker's histograms and its build_info gauge, on an injectable registry so a unit test can use a fresh one.
+
+    lock_wait (D-163): the ascending FOR UPDATE of a settle or release, acquired or timed out (55P03).
+    authorize_to_terminal (D-182): once per payment, after the commit of its terminal transition.
+    record_duration (D-182): once per processing attempt, outcome in events.RECORD_OUTCOMES."""
+
+    def __init__(self, registry: CollectorRegistry = REGISTRY) -> None:
+        self.lock_wait = Histogram(
+            "settlement_lock_wait_seconds", "The ascending FOR UPDATE that takes a posting's account locks (D-163)",
+            ["operation", "outcome"], buckets=LOCK_WAIT_BUCKETS, registry=registry,
+        )
+        for operation in LOCK_OPERATIONS:
+            for outcome in LOCK_OUTCOMES:
+                self.lock_wait.labels(operation=operation, outcome=outcome)
+        self.authorize_to_terminal = Histogram(
+            "settlement_authorize_to_terminal_seconds",
+            "payments.created_at to the committed terminal transition, on the DB clock (D-182)",
+            ["outcome"], buckets=AUTHORIZE_TO_TERMINAL_BUCKETS, registry=registry,
+        )
+        for outcome in TERMINAL_OUTCOMES:
+            self.authorize_to_terminal.labels(outcome=outcome)
+        self.record_duration = Histogram(
+            "settlement_record_duration_seconds", "One processing attempt of a consumed record (D-182)",
+            ["outcome"], buckets=RECORD_DURATION_BUCKETS, registry=registry,
+        )
+        for outcome in events.RECORD_OUTCOMES:
+            self.record_duration.labels(outcome=outcome)
+        self.build_info = Gauge("settlement_worker_build_info", "Always 1; version is GIT_SHA (D-159, D-161)",
+                                ["version"], registry=registry)
+
+    def lock_waited(self, operation: str, outcome: str, nanos: int) -> None:
+        self.lock_wait.labels(operation=operation, outcome=outcome).observe(nanos / NANOS_PER_SECOND)
+
+    def reached_terminal(self, outcome: str, micros: int) -> None:
+        self.authorize_to_terminal.labels(outcome=outcome).observe(micros / MICROS_PER_SECOND)
+
+    def record_processed(self, outcome: str, nanos: int) -> None:
+        self.record_duration.labels(outcome=outcome).observe(nanos / NANOS_PER_SECOND)
+
+
+HISTOGRAMS = WorkerHistograms()
+
 _log = logging.getLogger(__name__)
 
 
@@ -133,6 +201,8 @@ def _logging_failures(app):
 
 
 def start(host: str, port: int) -> MetricsServer:
+    """settlement_worker_build_info{version} = 1 is set before the server serves (D-161, D-182)."""
+    HISTOGRAMS.build_info.labels(version=logging_setup.VERSION).set(1)
     try:
         server, _thread = start_http_server(port, addr=host)
     except OSError as ex:

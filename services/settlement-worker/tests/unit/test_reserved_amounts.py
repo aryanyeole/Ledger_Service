@@ -42,6 +42,8 @@ CENTS_13 = {
     ("cache/test_redis_outage.py", "10.13"): 1,
     # Every other authorize is a decline, so the worker releases as well as settles.
     ("e2e/test_cross_operation_lock_order.py", "10.13"): 1,
+    # The released payment of the authorize -> terminal case (c), outcome="released" (T6, D-182).
+    ("failure_modes/test_worker_histograms.py", "10.13"): 1,
     # The smoke test's release case and its expected legs.
     ("e2e/test_worker_smoke.py", "10.13"): 1,
     ("e2e/test_worker_smoke.py", "10.1300"): 1,

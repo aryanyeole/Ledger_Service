@@ -23,6 +23,8 @@ separate client. No case may log processing_failed; the poison cases log no retr
     dlq.attempts=5). A worker without the fault, in the same group, then gets the DLQ record replayed
     twice by support/dlq_replay: 1 posting, 1 dedup row, 1 result row, 1 payment_settled,
     1 duplicate_skipped, both copies committed; the copies carry the original header and no dlq.*.
+    The replay makes P's terminal transition, so it observes authorize -> terminal once; the second
+    copy adds nothing; record duration has one settled and one duplicate_skipped attempt (D-182).
 """
 
 import json
@@ -31,6 +33,7 @@ import uuid
 from decimal import Decimal
 
 from support.dlq_replay import replay
+from support.exposition import delta, scrape
 from support.failure_kit import (
     committed,
     dead_letters_of,
@@ -279,11 +282,19 @@ def test_a_replayed_dead_letter_settles_once_and_a_second_copy_is_deduplicated(f
 
     with worker(fm, group) as w:
         wait_idle(fm, w, group)
+        before = scrape(w.metrics_port())
         copies = replay(fm.kafka.bootstrap_servers, letter, times=2)
         w.wait_for("payment_settled", payment_id=str(payment))
         w.wait_for("duplicate_skipped", payment_id=str(payment))
         _committed_past(fm, w, group, copies, "both replayed copies committed")
+        after = scrape(w.metrics_port())
         assert w.stop() == 0, w.diagnostics()
+
+    terminal = "settlement_authorize_to_terminal_seconds_count"
+    record = "settlement_record_duration_seconds_count"
+    assert (delta(before, after, terminal, outcome="settled"), delta(before, after, terminal, outcome="released")) == (1, 0)
+    assert delta(before, after, record, outcome="settled") == 1
+    assert delta(before, after, record, outcome="duplicate_skipped") == 1
 
     print(f"DLQ_REPLAY copies={copies}")
     _no_retries_or_failures(w)
