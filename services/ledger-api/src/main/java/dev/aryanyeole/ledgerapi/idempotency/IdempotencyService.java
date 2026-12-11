@@ -15,11 +15,14 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionStatus;
 
+import io.micrometer.core.instrument.MeterRegistry;
+
 import tools.jackson.databind.json.JsonMapper;
 
 import dev.aryanyeole.ledgerapi.api.ApiException;
 import dev.aryanyeole.ledgerapi.api.ProblemCode;
 import dev.aryanyeole.ledgerapi.api.ProblemHandler;
+import dev.aryanyeole.ledgerapi.api.ProblemMetrics;
 import dev.aryanyeole.ledgerapi.api.StoredOutcomeException;
 import dev.aryanyeole.ledgerapi.db.DbErrors;
 import dev.aryanyeole.ledgerapi.db.WriteTransactions;
@@ -44,6 +47,9 @@ import dev.aryanyeole.ledgerapi.db.WriteTransactions;
 // replay's text is cached if the DB says the row outlives ttl + margin. An exception out of the
 // transaction caches nothing. Both Redis calls run outside any transaction (invariant 5); the
 // gateway refuses otherwise (D-149). Without the bean there is no Redis call at all.
+//
+// A stored problem (owner, database replay or Redis hit) is returned, not thrown, so ProblemHandler never
+// sees it: it is counted here, once per response, after the transaction (D-161).
 @Service
 public class IdempotencyService {
 
@@ -67,15 +73,18 @@ public class IdempotencyService {
 
 	private final long minLifeMillis;
 
+	private final ProblemMetrics problemMetrics;
+
 	IdempotencyService(WriteTransactions transactions, JdbcClient jdbc, JsonMapper json,
 			ObjectProvider<IdempotencyCache> cache, IdempotencyFaultHook faultHook,
-			LedgerIdempotencyCacheProperties cacheProperties) {
+			LedgerIdempotencyCacheProperties cacheProperties, MeterRegistry meterRegistry) {
 		this.transactions = transactions;
 		this.jdbc = jdbc;
 		this.json = json;
 		this.cache = cache.getIfAvailable();
 		this.faultHook = faultHook;
 		this.minLifeMillis = cacheProperties.minLifeMillis();
+		this.problemMetrics = new ProblemMetrics(meterRegistry);
 	}
 
 	/** What an owning request decided: the status and the body to store. */
@@ -108,8 +117,11 @@ public class IdempotencyService {
 		return response(stored.status(), stored.body());
 	}
 
-	private static ResponseEntity<String> response(int status, String body) {
+	private ResponseEntity<String> response(int status, String body) {
 		HttpStatus httpStatus = HttpStatus.valueOf(status);
+		if (!httpStatus.is2xxSuccessful()) {
+			this.problemMetrics.countStored(status, body);
+		}
 		return ResponseEntity.status(httpStatus)
 			.contentType(httpStatus.is2xxSuccessful() ? JSON : PROBLEM_JSON)
 			.body(body);

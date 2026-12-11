@@ -35,7 +35,7 @@ def paused_database():
 def test_a_database_that_never_answers_fails_startup_within_the_login_timeout(paused_database, mode, tmp_path):
     database, jar = paused_database
     if mode == "server":
-        command = stack.server_command(database, jar, stack.free_port(), "0" * 64)
+        command = stack.server_command(database, jar, *stack.free_ports(2), "0" * 64)
     else:
         command = stack.migrate_command(database, jar)
     log_path = tmp_path / f"ledger-api-{mode}.log"

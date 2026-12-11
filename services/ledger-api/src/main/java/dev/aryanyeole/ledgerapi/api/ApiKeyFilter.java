@@ -24,8 +24,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 
-// X-Api-Key -> client_id (D-049). Fail closed: every path needs a key except the health
-// probe. The presented key is hashed and compared against every configured hash with
+// X-Api-Key -> client_id (D-049). Fail closed: every path on the main port needs a key. The
+// management port has its own context, where this filter doesn't run (D-160).
+// The presented key is hashed and compared against every configured hash with
 // MessageDigest.isEqual, without stopping at the first match. The key itself is never
 // stored, logged, or echoed. Rejections go through the MVC exception resolvers so
 // ProblemHandler renders them like every other error. Only in a servlet web application: the MVC
@@ -41,8 +42,6 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 	public static final String CLIENT_ID_ATTRIBUTE = ApiKeyFilter.class.getName() + ".clientId";
 
 	static final int ORDER = CorrelationIdFilter.ORDER + 1;
-
-	private static final String UNAUTHENTICATED_PATH_PREFIX = "/actuator/health";
 
 	private final List<Map.Entry<byte[], String>> clients;
 
@@ -61,12 +60,6 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 	/** The authenticated client, for handlers behind this filter. */
 	public static String clientId(HttpServletRequest request) {
 		return (String) request.getAttribute(CLIENT_ID_ATTRIBUTE);
-	}
-
-	@Override
-	protected boolean shouldNotFilter(HttpServletRequest request) {
-		String path = request.getRequestURI().substring(request.getContextPath().length());
-		return path.equals(UNAUTHENTICATED_PATH_PREFIX) || path.startsWith(UNAUTHENTICATED_PATH_PREFIX + "/");
 	}
 
 	@Override

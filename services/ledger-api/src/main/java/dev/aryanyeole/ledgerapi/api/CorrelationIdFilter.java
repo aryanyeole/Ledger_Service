@@ -16,6 +16,8 @@ import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.resource.ResourceHttpRequestHandler;
@@ -26,7 +28,7 @@ import dev.aryanyeole.ledgerapi.logging.LogEvent;
 // token, otherwise a fresh UUID. It is in the MDC for the whole request (so every log line
 // can carry it) and echoed on the response, including error responses from later filters.
 // Runs before ApiKeyFilter so 401s carry it too. Being outermost, it also logs request_completed, once
-// per request, 401s included (D-156).
+// per request, 401s included (D-156). It doesn't run on the management port, so scrapes log nothing.
 @Component
 @Order(CorrelationIdFilter.ORDER)
 public class CorrelationIdFilter extends OncePerRequestFilter {
@@ -72,6 +74,11 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
 				MDC.remove(MDC_KEY);
 			}
 		}
+	}
+
+	/** Whether this filter saw the request: true on the main port, false on the management port (D-160). */
+	static boolean saw(WebRequest request) {
+		return request.getAttribute(ATTRIBUTE, RequestAttributes.SCOPE_REQUEST) != null;
 	}
 
 	// The matched pattern, never the raw path. Null when no handler matched: a 401, a 405, or an unknown

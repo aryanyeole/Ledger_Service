@@ -601,7 +601,7 @@ for the worker).
 In code (T14): `scripts/bench-cache.ps1` and `infra/k6/` (the workload, and the judge in `lib/judge.js`). Before each
 run the runner flushes Redis, starts the API and waits for its health (Flyway has migrated), waits for the relay's
 topics, commits the `bench-settlement-worker` group at the topic's end with no worker running (D-123), starts the
-worker, and then waits for lag 0, so leftover events can't settle inside the measured window. The API's counters come from `/actuator/metrics`, exposed only by a bench-time
+worker, and then waits for lag 0, so leftover events can't settle inside the measured window. The API's counters come from `/actuator/metrics` on the management port (D-160), exposed only by a bench-time
 command-line flag; the worker's come from its `/metrics`. Merchant reads are judged only once every authorize to that
 merchant has been seen terminal.
 

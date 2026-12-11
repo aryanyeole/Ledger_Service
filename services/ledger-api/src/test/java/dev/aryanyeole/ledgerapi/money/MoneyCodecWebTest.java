@@ -10,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -25,6 +26,8 @@ import dev.aryanyeole.ledgerapi.api.StrictJsonConfiguration;
 // Each row is the raw JSON value of "amount". Default max-amount (1000000.00). Runs with the
 // app's strict scalar settings (D-065), which must not turn a JSON number amount into
 // invalid_request: amounts stay on the codec and invalid_amount.
+// ProblemHandler needs a MeterRegistry, which a web slice has only with @AutoConfigureMetrics.
+@AutoConfigureMetrics
 @WebMvcTest(controllers = EdgeProbe.Controller.class, properties = { EdgeProbe.API_KEYS_PROPERTY,
 		"spring.jackson.deserialization.fail-on-unknown-properties=true" })
 @Import({ EdgeProbe.Controller.class, StrictJsonConfiguration.class })
