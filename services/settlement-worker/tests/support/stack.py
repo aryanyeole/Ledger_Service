@@ -126,9 +126,19 @@ class Redis:
 
 
 def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return free_ports(1)[0]
+
+
+def free_ports(count: int) -> list[int]:
+    """Different free ports: all are held open until the last one is picked."""
+    sockets = [socket.socket(socket.AF_INET, socket.SOCK_STREAM) for _ in range(count)]
+    try:
+        for s in sockets:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in sockets]
+    finally:
+        for s in sockets:
+            s.close()
 
 
 def _host(container) -> str:
@@ -452,27 +462,29 @@ def kafka():
         container.stop()
 
 
-def _wait_for_health(base_url: str, process: subprocess.Popen, log_path: Path, *, deadline: float) -> None:
-    """Until /actuator/health is UP. On a timeout, a thread dump is taken before the caller kills the
-    process (D-132), so an unknown hang shows where it stopped."""
+def _wait_for_health(management_url: str, process: subprocess.Popen, log_path: Path, *, deadline: float) -> None:
+    """Until /actuator/health is UP on the management port (D-160), which opens after the main port. On a
+    timeout, a thread dump is taken before the caller kills the process (D-132), so an unknown hang shows
+    where it stopped."""
     while time.monotonic() < deadline:
         if process.poll() is not None:
             pytest.fail(f"ledger-api exited {process.returncode}:\n{log_path.read_text(errors='replace')[-4000:]}")
         try:
-            with urllib.request.urlopen(base_url + "/actuator/health", timeout=2) as response:
+            with urllib.request.urlopen(management_url + "/actuator/health", timeout=2) as response:
                 if json.loads(response.read()).get("status") == "UP":
                     return
         except (urllib.error.URLError, ConnectionError, TimeoutError):
             pass
         time.sleep(0.25)
     dump = thread_dump(process.pid, log_path.with_name("ledger-api-threads.txt"))
-    pytest.fail(f"ledger-api not healthy at {base_url}:\n{log_path.read_text(errors='replace')[-4000:]}\n{dump}")
+    pytest.fail(f"ledger-api not healthy at {management_url}:\n{log_path.read_text(errors='replace')[-4000:]}\n{dump}")
 
 
 def server_command(
     database: Database,
     jar: Path,
     port: int,
+    management_port: int,
     key_hash: str,
     relay_bootstrap: str | None = None,
     redis_url: str | None = None,
@@ -484,6 +496,7 @@ def server_command(
         str(jar),
         "--server.address=127.0.0.1",
         f"--server.port={port}",
+        f"--management.server.port={management_port}",
         f"--spring.datasource.url={_jdbc_url(database)}",
         f"--ledger.api-keys.{key_hash}=worker-tests",
     ]
@@ -530,16 +543,21 @@ def ledger_api(
     (D-049); the key itself stays in this process and is never printed. The jar's output goes to a
     file, shown only on failure.
     """
-    port = free_port()
+    port, management_port = free_ports(2)
     api_key = secrets.token_urlsafe(24)
     key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
     log_path = log_dir / "ledger-api.log"
-    command = server_command(database, jar, port, key_hash, relay_bootstrap, redis_url, extra_args)
+    command = server_command(database, jar, port, management_port, key_hash, relay_bootstrap, redis_url, extra_args)
     with open(log_path, "wb") as log:
         process = subprocess.Popen(command, env=jar_env(), stdout=log, stderr=subprocess.STDOUT)
     base_url = f"http://127.0.0.1:{port}"
     try:
-        _wait_for_health(base_url, process, log_path, deadline=time.monotonic() + HEALTH_TIMEOUT_SECONDS)
+        _wait_for_health(
+            f"http://127.0.0.1:{management_port}",
+            process,
+            log_path,
+            deadline=time.monotonic() + HEALTH_TIMEOUT_SECONDS,
+        )
         yield ApiClient(base_url, api_key)
     finally:
         process.terminate()

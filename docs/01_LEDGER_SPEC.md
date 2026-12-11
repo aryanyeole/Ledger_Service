@@ -269,7 +269,7 @@ All JSON amounts are **strings** (`"100.00"`). Errors are RFC 9457 `application/
 | GET | `/v1/payments/{id}` | — | status |
 | GET | `/v1/accounts/{id}/balance` | — | `{account_id, balance, as_of}`; Redis cache M5+ |
 | GET | `/v1/transactions?limit=&cursor=` | — | keyset pagination, opaque cursor over `(created_at, id)` |
-| GET | `/actuator/health`, `/actuator/prometheus` | — | ops |
+| GET | `/actuator/health`, `/actuator/prometheus` | — | ops, on the management port (D-160) |
 
 OpenAPI published via springdoc.
 

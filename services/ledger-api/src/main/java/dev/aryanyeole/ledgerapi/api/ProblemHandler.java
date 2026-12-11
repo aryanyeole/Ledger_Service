@@ -15,6 +15,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+
 import tools.jackson.core.exc.InputCoercionException;
 import tools.jackson.databind.DatabindException;
 
@@ -27,6 +30,8 @@ import dev.aryanyeole.ledgerapi.money.StoredAmountUnrepresentableException;
 // get a code derived from the status. Anything unexpected is a 500 whose body says nothing
 // about the cause; the exception itself goes only to the server log, as one ERROR event (D-157): a
 // sub-cent stored amount names the account and has no stack trace, a deadlock and anything else do.
+// Each response is counted once (D-161), except on the management port, whose unknown paths this class
+// renders too (the management context inherits it).
 @RestControllerAdvice
 public class ProblemHandler extends ResponseEntityExceptionHandler {
 
@@ -34,18 +39,31 @@ public class ProblemHandler extends ResponseEntityExceptionHandler {
 
 	private static final Logger log = LoggerFactory.getLogger(ProblemHandler.class);
 
+	private final ProblemMetrics metrics;
+
+	private final Counter deadlocks;
+
+	ProblemHandler(MeterRegistry meterRegistry) {
+		this.metrics = new ProblemMetrics(meterRegistry);
+		this.deadlocks = Counter.builder("ledger.db.deadlocks")
+			.description("Requests that failed with 40P01, deadlock_detected")
+			.register(meterRegistry);
+	}
+
 	@ExceptionHandler(ApiException.class)
-	ResponseEntity<ProblemDetail> handleApiException(ApiException ex) {
-		return problem(ex);
+	ResponseEntity<ProblemDetail> handleApiException(ApiException ex, WebRequest request) {
+		count(ex.code().value(), ex.status(), request);
+		return ResponseEntity.status(ex.status()).headers(ex.headers()).body(problemDetail(ex));
 	}
 
 	@ExceptionHandler(Exception.class)
-	ResponseEntity<ProblemDetail> handleUnexpected(Exception ex) {
+	ResponseEntity<ProblemDetail> handleUnexpected(Exception ex, WebRequest request) {
 		if (ex instanceof StoredAmountUnrepresentableException stored) {
 			LogEvent.STORED_AMOUNT_UNREPRESENTABLE.emit(log, "account_id", stored.accountId(), "source",
 					stored.source().toString());
 		}
 		else if (DbErrors.DEADLOCK_DETECTED.equals(DbErrors.sqlState(ex))) {
+			this.deadlocks.increment();
 			LogEvent.DEADLOCK_DETECTED.emit(log, ex, "sqlstate", DbErrors.DEADLOCK_DETECTED);
 		}
 		else {
@@ -54,6 +72,7 @@ public class ProblemHandler extends ResponseEntityExceptionHandler {
 		ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
 				"An unexpected error occurred.");
 		body.setProperty(CODE, ProblemCode.INTERNAL_ERROR.value());
+		count(ProblemCode.INTERNAL_ERROR.value(), HttpStatus.INTERNAL_SERVER_ERROR, request);
 		return ResponseEntity.internalServerError().body(body);
 	}
 
@@ -67,7 +86,8 @@ public class ProblemHandler extends ResponseEntityExceptionHandler {
 		boolean doesNotFit = false;
 		for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
 			if (cause instanceof ApiException apiException) {
-				return ResponseEntity.status(apiException.status()).body(problem(apiException).getBody());
+				count(apiException.code().value(), apiException.status(), request);
+				return ResponseEntity.status(apiException.status()).body(problemDetail(apiException));
 			}
 			if (cause instanceof DatabindException || cause instanceof InputCoercionException) {
 				doesNotFit = true;
@@ -88,11 +108,18 @@ public class ProblemHandler extends ResponseEntityExceptionHandler {
 		if (problem.getProperties() == null || !problem.getProperties().containsKey(CODE)) {
 			problem.setProperty(CODE, codeFor(statusCode));
 		}
-		return super.handleExceptionInternal(ex, problem, headers, statusCode, request);
+		ResponseEntity<Object> response = super.handleExceptionInternal(ex, problem, headers, statusCode, request);
+		// Null when the response was already committed: no problem response is sent.
+		if (response != null) {
+			count(String.valueOf(problem.getProperties().get(CODE)), statusCode, request);
+		}
+		return response;
 	}
 
-	private static ResponseEntity<ProblemDetail> problem(ApiException ex) {
-		return ResponseEntity.status(ex.status()).headers(ex.headers()).body(problemDetail(ex));
+	private void count(String code, HttpStatusCode status, WebRequest request) {
+		if (CorrelationIdFilter.saw(request)) {
+			this.metrics.count(code, status.value());
+		}
 	}
 
 	/** The body for an ApiException; stored outcomes are rendered from this too (D-044). */

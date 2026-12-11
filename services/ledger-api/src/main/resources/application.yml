@@ -72,7 +72,32 @@ logging:
       console: dev.aryanyeole.ledgerapi.logging.LogContractFormatter
 
 management:
+  server:
+    # Actuator's own port, without X-Api-Key (D-160). Containers override the address with 0.0.0.0.
+    # Tests use port 0 (src/test/resources/application.properties).
+    port: 8081
+    address: 127.0.0.1
   endpoints:
     web:
+      # No index page at /actuator.
+      discovery:
+        enabled: false
       exposure:
-        include: health
+        include: health,prometheus
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      # Liveness and readiness report only the app's own state; /actuator/health also includes Postgres.
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ledger-api
+    observations:
+      # Off: http.server.requests.active. The buckets below match by prefix, so it would become a second
+      # histogram (D-162).
+      ignored-meters: long-task-timer
+    distribution:
+      slo:
+        "[http.server.requests]": 5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2500ms, 5s, 10s

@@ -5,7 +5,8 @@ The M5 cache benchmark runner (D-146, docs/design/cache-invalidation.md §8). Ha
 .DESCRIPTION
 Compose runs postgres, kafka and redis only. Per mode and run, in this order:
   1. flush Redis (nothing else is reset; every run seeds fresh accounts);
-  2. start the ledger-api jar with the mode's settings and wait for /actuator/health UP (Flyway has migrated):
+  2. start the ledger-api jar with the mode's settings and wait for /actuator/health UP on the
+     management port (D-160; Flyway has migrated):
        A          balance ttl 60 s, invalidation on in both services
        B          balance ttl 1 s, ledger.cache.balance.invalidation=false and WORKER_BALANCE_INVALIDATION=0
        C-stopped  as A, Redis stopped (docker compose stop redis) for -OutageSeconds from -OutageStartSeconds
@@ -51,6 +52,7 @@ param(
     [int] $OutageStartSeconds = 60,
     [int] $OutageSeconds = 30,
     [int] $ApiPort = 8080,
+    [int] $ManagementPort = 8081,
     [int] $WorkerMetricsPort = 8001,
     [int] $LagTimeoutSeconds = 120,
     [int] $TopicTimeoutSeconds = 60,
@@ -180,20 +182,25 @@ function Invoke-Api([string] $path, [string] $key) {
     return Invoke-RestMethod -Uri ("http://127.0.0.1:" + $ApiPort + $path) -Headers @{ "X-Api-Key" = $key } -TimeoutSec 10
 }
 
-function Get-ApiCounter([string] $name, [string] $result, [string] $key) {
+# Actuator has its own port and needs no key (D-160).
+function Invoke-Management([string] $path) {
+    return Invoke-RestMethod -Uri ("http://127.0.0.1:" + $ManagementPort + $path) -TimeoutSec 10
+}
+
+function Get-ApiCounter([string] $name, [string] $result) {
     try {
-        $metric = Invoke-Api ("/actuator/metrics/" + $name + "?tag=result:" + $result) $key
+        $metric = Invoke-Management ("/actuator/metrics/" + $name + "?tag=result:" + $result)
         return [decimal] $metric.measurements[0].value
     }
     catch { return [decimal] 0 }  # a counter with no samples yet
 }
 
-function Get-Counters([string] $key) {
+function Get-Counters {
     $api = [ordered]@{}
-    foreach ($result in "hit", "miss", "bypass", "unparseable") { $api["ledger.balance.cache.read." + $result] = Get-ApiCounter "ledger.balance.cache.read" $result $key }
-    foreach ($result in "written", "stale_token", "unavailable") { $api["ledger.balance.cache.populate." + $result] = Get-ApiCounter "ledger.balance.cache.populate" $result $key }
-    foreach ($result in "sent", "failed") { $api["ledger.balance.cache.invalidation." + $result] = Get-ApiCounter "ledger.balance.cache.invalidation" $result $key }
-    foreach ($result in "hit", "miss", "bypass") { $api["ledger.idempotency.cache.read." + $result] = Get-ApiCounter "ledger.idempotency.cache.read" $result $key }
+    foreach ($result in "hit", "miss", "bypass", "unparseable") { $api["ledger.balance.cache.read." + $result] = Get-ApiCounter "ledger.balance.cache.read" $result }
+    foreach ($result in "written", "stale_token", "unavailable") { $api["ledger.balance.cache.populate." + $result] = Get-ApiCounter "ledger.balance.cache.populate" $result }
+    foreach ($result in "sent", "failed") { $api["ledger.balance.cache.invalidation." + $result] = Get-ApiCounter "ledger.balance.cache.invalidation" $result }
+    foreach ($result in "hit", "miss", "bypass") { $api["ledger.idempotency.cache.read." + $result] = Get-ApiCounter "ledger.idempotency.cache.read" $result }
     $worker = [ordered]@{}
     $text = (Invoke-WebRequest -Uri ("http://127.0.0.1:" + $WorkerMetricsPort + "/metrics") -UseBasicParsing -TimeoutSec 10).Content
     foreach ($result in "sent", "failed") {
@@ -311,11 +318,11 @@ function Get-LastEvent([string] $log) {
     catch { return $line }
 }
 
-function Wait-Health([string] $key, $process, [string] $log) {
+function Wait-Health($process, [string] $log) {
     $deadline = (Get-Date).AddSeconds(120)
     while ((Get-Date) -lt $deadline) {
         if ($process.HasExited) { throw "ledger-api exited ($($process.ExitCode)); see $log" }
-        try { if ((Invoke-Api "/actuator/health" $key).status -eq "UP") { return } } catch { }
+        try { if ((Invoke-Management "/actuator/health").status -eq "UP") { return } } catch { }
         Start-Sleep -Milliseconds 500
     }
     throw "ledger-api not healthy within 120 s; see $log"
@@ -367,6 +374,7 @@ function Set-ProcessEnv([hashtable] $values) {
 $credentials = Get-Credentials
 Compose "start postgres, kafka and redis" @("up", "-d", "postgres", "kafka", "redis") | Out-Null
 if (-not (Test-PortFree $ApiPort)) { throw "port $ApiPort is in use: stop whatever listens there first" }
+if (-not (Test-PortFree $ManagementPort)) { throw "port $ManagementPort is in use: stop whatever listens there first" }
 if (-not (Test-PortFree $WorkerMetricsPort)) { throw "port $WorkerMetricsPort is in use" }
 $newest = Get-ChildItem (Join-Path $Root "services\ledger-api\src\main") -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not (Test-Path $Jar) -or (Get-Item $Jar).LastWriteTime -lt $newest.LastWriteTime) {
@@ -405,7 +413,7 @@ foreach ($mode in $Modes) {
             # connections in T15's first set (BUG-017 Notes); production keeps Tomcat's default.
             $benchFlags = @("management.endpoints.web.exposure.include=health,metrics", "server.tomcat.max-keep-alive-requests=-1")
             if ($isB) { $benchFlags += @("ledger.cache.balance.ttl=1s", "ledger.cache.balance.invalidation=false") }
-            $apiArgs = @("-jar", "`"$Jar`"", "--server.address=127.0.0.1", "--server.port=$ApiPort",
+            $apiArgs = @("-jar", "`"$Jar`"", "--server.address=127.0.0.1", "--server.port=$ApiPort", "--management.server.port=$ManagementPort",
                 "--ledger.api-keys.$($apiKey.Hash)=bench", "--ledger.redis.url=$RedisUrl",
                 "--spring.datasource.url=jdbc:postgresql://${PostgresHost}:5433/ledger",
                 "--ledger.outbox.relay.bootstrap-servers=$KafkaBootstrap") + @($benchFlags | ForEach-Object { "--$_" })
@@ -413,7 +421,7 @@ foreach ($mode in $Modes) {
             try { $api = Start-Bench "java" $apiArgs $apiLog (Join-Path $raw "api.err") $null } finally { Set-ProcessEnv $saved | Out-Null }
 
             $step = "wait for ledger-api health (Flyway migrated)"
-            Wait-Health $apiKey.Key $api $apiLog
+            Wait-Health $api $apiLog
             $step = "warm the API's Redis gateway"
             $warmAccount = Find-WarmAccount $apiKey.Key
             $warmUp = Wait-GatewayWarm $apiKey.Key $warmAccount
@@ -444,7 +452,7 @@ foreach ($mode in $Modes) {
             Wait-Lag0
             $step = "record before"
             $evictedBefore = Get-EvictedKeys
-            $before = Get-Counters $apiKey.Key
+            $before = Get-Counters
             (Compose "redis INFO" @("exec", "-T", "redis", "redis-cli", "INFO", "stats")).Output | Out-File -Encoding utf8 (Join-Path $raw "redis-info-before.txt")
 
             $step = "run k6"
@@ -462,7 +470,7 @@ foreach ($mode in $Modes) {
                 Start-Sleep -Seconds $OutageStartSeconds
                 $verb = $(if ($mode -eq "C-stopped") { "stop" } else { "pause" })
                 $step = "record at outage start"
-                $atOutage = Get-Counters $apiKey.Key
+                $atOutage = Get-Counters
                 $step = "$verb Redis"
                 $outage = [ordered]@{ action = $verb; at = (Get-Date).ToUniversalTime().ToString("o") }
                 Compose $step @($verb, "redis") | Out-Null
@@ -478,14 +486,14 @@ foreach ($mode in $Modes) {
                 $recovery = Wait-GatewayWarm $apiKey.Key $warmAccount
                 $outage["recovered_at"] = (Get-Date).ToUniversalTime().ToString("o")
                 $step = "record after recovery"
-                $recovered = Get-Counters $apiKey.Key
+                $recovered = Get-Counters
             }
             $step = "wait for k6"
             $k6.WaitForExit()
             $k6Exit = $k6.ExitCode
 
             $step = "record after"
-            $after = Get-Counters $apiKey.Key
+            $after = Get-Counters
             $evictedAfter = Get-EvictedKeys
             (Compose "redis INFO" @("exec", "-T", "redis", "redis-cli", "INFO", "stats")).Output | Out-File -Encoding utf8 (Join-Path $raw "redis-info-after.txt")
             $summaryPath = Join-Path $raw "k6-summary.json"

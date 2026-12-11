@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -32,6 +33,8 @@ import dev.aryanyeole.ledgerapi.LogLines;
 // Web slice for the API edge (M2 T1): API-key auth (D-049), problem+json errors, and the
 // correlation id. No database: these run without Testcontainers. Debug logging is on for
 // the app and Spring MVC so the never-log-the-key check sees everything that is logged.
+// ProblemHandler needs a MeterRegistry, which a web slice has only with @AutoConfigureMetrics.
+@AutoConfigureMetrics
 @WebMvcTest(controllers = EdgeProbe.Controller.class, properties = { EdgeProbe.API_KEYS_PROPERTY, "logging.level.dev.aryanyeole=DEBUG",
 		"logging.level.org.springframework.web=DEBUG" })
 @Import(EdgeProbe.Controller.class)
@@ -82,7 +85,7 @@ class ApiEdgeWebTest {
 			.andExpect(jsonPath("$.client_id").value(EdgeProbe.CLIENT_ID));
 	}
 
-	// Fail closed: unknown paths need a key too; only the health probe is exempt.
+	// Fail closed: unknown paths need a key too.
 	@Test
 	void unknownPathWithoutKeyIs401() throws Exception {
 		this.mvc.perform(get("/v1/no-such-endpoint"))
@@ -91,9 +94,10 @@ class ApiEdgeWebTest {
 	}
 
 	@Test
-	void healthProbeIsNotBehindApiKey() throws Exception {
-		MvcResult result = this.mvc.perform(get("/actuator/health")).andReturn();
-		assertThat(result.getResponse().getStatus()).as("/actuator/health without X-Api-Key").isNotEqualTo(401);
+	void healthPathOnTheMainPortNeedsAKey() throws Exception {
+		this.mvc.perform(get("/actuator/health"))
+			.andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.code").value("missing_api_key"));
 	}
 
 	// Only output written during this test counts: the capture spans the class, and MockMvc
