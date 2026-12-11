@@ -39,6 +39,26 @@ RECONCILIATION_SKIPPED = "reconciliation_skipped"
 RECONCILIATION_LOCK_UNAVAILABLE = "reconciliation_lock_unavailable"
 
 
+# settlement_record_duration_seconds{outcome} (D-182): how one processing attempt ended. The first four are
+# settlement.Outcome's values; own_event is the worker's own payment.settled or payment.failed; offset_commit_failed is
+# a failed offset commit on any path (a recommit isn't an attempt, D-107). An attempt that ends the process (fatal,
+# exit 1; a refused reconnect, exit 2) isn't observed.
+OWN_EVENT = "own_event"
+DEAD_LETTERED = "dead_lettered"
+RETRIED = "retried"
+OFFSET_COMMIT_FAILED_OUTCOME = "offset_commit_failed"
+RECORD_OUTCOMES = (
+    "settled",
+    "released",
+    "duplicate_skipped",
+    "payment_not_authorized",
+    OWN_EVENT,
+    DEAD_LETTERED,
+    RETRIED,
+    OFFSET_COMMIT_FAILED_OUTCOME,
+)
+
+
 class RecordPosition(NamedTuple):
     """Where the consumed record sits on Kafka. ledger-api's outbox_published names the same three values for
     each copy it sent, so a worker line leads back to its relay line (D-156, D-159)."""
