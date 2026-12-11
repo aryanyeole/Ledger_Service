@@ -1,20 +1,26 @@
 package dev.aryanyeole.ledgerapi.posting;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 
 import dev.aryanyeole.ledgerapi.api.ProblemCode;
 import dev.aryanyeole.ledgerapi.api.StoredOutcomeException;
@@ -37,10 +43,21 @@ import dev.aryanyeole.ledgerapi.db.WriteTransactions;
 // on), every posting registers one invalidation of the accounts it touched as a WriteTransactions
 // post-commit action; it runs only if the transaction commits, after the connection is back in the
 // pool. A D-064 rollback to the savepoint after the posting still invalidates: one harmless miss.
+// Lock-wait timer (D-163): lock() is the only place postings take account locks, so it times its one
+// statement, from just before it is sent until it returns (acquired) or raises 55P03 (timeout). Other
+// failures aren't recorded. Recording is in memory: no network call inside the transaction (invariant 5).
 @Service
 public class PostingService {
 
 	static final String INVALIDATION_ACTION = "balance-invalidation";
+
+	static final String LOCK_WAIT = "ledger.db.lock.wait";
+
+	// D-162's lock-wait boundaries; the cap equals the default lock_timeout (D-050).
+	static final Duration[] LOCK_WAIT_BUCKETS = { Duration.ofMillis(1), Duration.ofNanos(2_500_000),
+			Duration.ofMillis(5), Duration.ofMillis(10), Duration.ofMillis(25), Duration.ofMillis(50),
+			Duration.ofMillis(100), Duration.ofMillis(250), Duration.ofMillis(500), Duration.ofSeconds(1),
+			Duration.ofMillis(2500), Duration.ofSeconds(5) };
 
 	private final JdbcClient jdbc;
 
@@ -48,11 +65,29 @@ public class PostingService {
 
 	private final BalanceCacheInvalidator invalidator;
 
+	private final Map<LockOperation, Timer> acquired = new EnumMap<>(LockOperation.class);
+
+	private final Map<LockOperation, Timer> timedOut = new EnumMap<>(LockOperation.class);
+
 	public PostingService(JdbcClient jdbc, WriteTransactions transactions,
-			ObjectProvider<BalanceCacheInvalidator> invalidator) {
+			ObjectProvider<BalanceCacheInvalidator> invalidator, MeterRegistry meterRegistry) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
 		this.invalidator = invalidator.getIfAvailable();
+		// Every label combination exists from startup.
+		for (LockOperation operation : LockOperation.values()) {
+			this.acquired.put(operation, lockWaitTimer(meterRegistry, operation, "acquired"));
+			this.timedOut.put(operation, lockWaitTimer(meterRegistry, operation, "timeout"));
+		}
+	}
+
+	private static Timer lockWaitTimer(MeterRegistry meterRegistry, LockOperation operation, String outcome) {
+		return Timer.builder(LOCK_WAIT)
+			.description("Duration of a posting's account-lock statement, until it returns or raises 55P03")
+			.tag("operation", operation.value())
+			.tag("outcome", outcome)
+			.serviceLevelObjectives(LOCK_WAIT_BUCKETS)
+			.register(meterRegistry);
 	}
 
 	public record LockedAccount(long id, String type, BigDecimal balance, boolean allowNegative) {
@@ -74,7 +109,7 @@ public class PostingService {
 	public record Posted(long transactionId, OffsetDateTime createdAt) {
 	}
 
-	/** Id of the seeded system:external account (D-048); not locked. */
+	/** Id of the seeded system:external account (D-048); a plain read. Deposits then lock it. */
 	public long externalAccountId() {
 		return systemAccountId("system:external");
 	}
@@ -92,25 +127,31 @@ public class PostingService {
 			.orElseThrow(() -> new IllegalStateException(name + " account is missing"));
 	}
 
-	/** Locks the distinct ids in ascending order, in one statement. Missing ids -> stored 404. */
-	public LockedAccounts lock(Collection<Long> accountIds) {
+	/**
+	 * Locks the distinct ids in ascending order, in one statement, timed as {@code operation} (D-163).
+	 * Missing ids -> stored 404; the statement returned, so it is recorded as acquired.
+	 */
+	public LockedAccounts lock(LockOperation operation, Collection<Long> accountIds) {
 		Long[] ids = new TreeSet<>(accountIds).toArray(Long[]::new);
+		// Positional: a named array parameter would be expanded into a list, not bound as bigint[].
+		var statement = this.jdbc
+			.sql("SELECT id, type, balance, allow_negative FROM accounts WHERE id = ANY(?) ORDER BY id FOR UPDATE")
+			.param((Object) ids)
+			.query((rs, rowNum) -> new LockedAccount(rs.getLong("id"), rs.getString("type"),
+					rs.getBigDecimal("balance"), rs.getBoolean("allow_negative")));
 		List<LockedAccount> rows;
+		long started = System.nanoTime();
 		try {
-			// Positional: a named array parameter would be expanded into a list, not bound as bigint[].
-			rows = this.jdbc
-				.sql("SELECT id, type, balance, allow_negative FROM accounts WHERE id = ANY(?) ORDER BY id FOR UPDATE")
-				.param((Object) ids)
-				.query((rs, rowNum) -> new LockedAccount(rs.getLong("id"), rs.getString("type"),
-						rs.getBigDecimal("balance"), rs.getBoolean("allow_negative")))
-				.list();
+			rows = statement.list();
 		}
 		catch (DataAccessException ex) {
 			if (DbErrors.isLockTimeout(ex)) {
+				this.timedOut.get(operation).record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
 				throw new LockContention();
 			}
 			throw ex;
 		}
+		this.acquired.get(operation).record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
 		Map<Long, LockedAccount> byId = new TreeMap<>();
 		rows.forEach((row) -> byId.put(row.id(), row));
 		if (byId.size() != ids.length) {

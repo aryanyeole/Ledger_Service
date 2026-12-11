@@ -30,6 +30,7 @@ import dev.aryanyeole.ledgerapi.api.CorrelationIdFilter;
 import dev.aryanyeole.ledgerapi.db.WriteTransactions;
 import dev.aryanyeole.ledgerapi.idempotency.Fingerprint;
 import dev.aryanyeole.ledgerapi.money.Money;
+import dev.aryanyeole.ledgerapi.posting.LockOperation;
 import dev.aryanyeole.ledgerapi.posting.PostingService;
 import dev.aryanyeole.ledgerapi.posting.PostingService.Leg;
 import dev.aryanyeole.ledgerapi.posting.PostingService.LockedAccounts;
@@ -156,7 +157,7 @@ public class NaiveTransferController {
 
 		// tx 2: the real posting, committed on its own.
 		String body = this.transactions.execute((status) -> {
-			LockedAccounts locked = this.postings.lock(List.of(from, to));
+			LockedAccounts locked = this.postings.lock(LockOperation.TRANSFER, List.of(from, to));
 			Posted posted = this.postings.post(locked, "TRANSFER",
 					List.of(new Leg(from, request.amount().amount().negate()), new Leg(to, request.amount().amount())),
 					null, MDC.get(CorrelationIdFilter.MDC_KEY));

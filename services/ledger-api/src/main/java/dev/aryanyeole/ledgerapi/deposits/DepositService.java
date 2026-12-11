@@ -13,6 +13,7 @@ import dev.aryanyeole.ledgerapi.api.ProblemCode;
 import dev.aryanyeole.ledgerapi.api.StoredOutcomeException;
 import dev.aryanyeole.ledgerapi.idempotency.IdempotencyService.Outcome;
 import dev.aryanyeole.ledgerapi.money.Money;
+import dev.aryanyeole.ledgerapi.posting.LockOperation;
 import dev.aryanyeole.ledgerapi.posting.PostingService;
 import dev.aryanyeole.ledgerapi.posting.PostingService.Leg;
 import dev.aryanyeole.ledgerapi.posting.PostingService.LockedAccounts;
@@ -40,7 +41,7 @@ class DepositService {
 		long external = this.postings.externalAccountId();
 		// A list, not Set.of: the target may be system:external itself (Set.of rejects duplicates);
 		// lock() de-duplicates, so that case locks one row and fails the type check below.
-		LockedAccounts locked = this.postings.lock(List.of(external, accountId));
+		LockedAccounts locked = this.postings.lock(LockOperation.DEPOSIT, List.of(external, accountId));
 		if (!DEPOSITABLE_TYPES.contains(locked.get(accountId).type())) {
 			throw new StoredOutcomeException(HttpStatus.UNPROCESSABLE_CONTENT, ProblemCode.ACCOUNT_NOT_DEPOSITABLE,
 					"Deposits can only be made to CUSTOMER or MERCHANT accounts.");

@@ -18,6 +18,7 @@ import dev.aryanyeole.ledgerapi.idempotency.IdempotencyService.Outcome;
 import dev.aryanyeole.ledgerapi.money.Money;
 import dev.aryanyeole.ledgerapi.outbox.OutboxWriter;
 import dev.aryanyeole.ledgerapi.payments.PaymentRepository.Payment;
+import dev.aryanyeole.ledgerapi.posting.LockOperation;
 import dev.aryanyeole.ledgerapi.posting.PostingService;
 import dev.aryanyeole.ledgerapi.posting.PostingService.Leg;
 import dev.aryanyeole.ledgerapi.posting.PostingService.LockedAccount;
@@ -71,7 +72,7 @@ class PaymentService {
 
 	Outcome authorize(long customer, long merchant, Money amount) {
 		long escrow = this.postings.escrowAccountId();
-		LockedAccounts locked = this.postings.lock(List.of(customer, merchant, escrow));
+		LockedAccounts locked = this.postings.lock(LockOperation.AUTHORIZE, List.of(customer, merchant, escrow));
 		if (!locked.get(customer).type().equals("CUSTOMER") || !locked.get(merchant).type().equals("MERCHANT")) {
 			throw new StoredOutcomeException(HttpStatus.UNPROCESSABLE_CONTENT, ProblemCode.ACCOUNT_NOT_PAYABLE,
 					"Payments move money from a CUSTOMER account to a MERCHANT account.");
