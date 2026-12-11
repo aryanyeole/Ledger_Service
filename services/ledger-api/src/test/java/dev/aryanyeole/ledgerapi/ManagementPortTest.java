@@ -135,7 +135,7 @@ class ManagementPortTest {
 	// --- http.server.requests (D-162) ---
 
 	@Test
-	void requestsAreTheOnlyHistogramWithExactlyTheListedBuckets() throws Exception {
+	void requestsHaveExactlyTheListedBucketsAndEveryHistogramIsInD162() throws Exception {
 		long from = this.harness.createAccount("CUSTOMER");
 		long to = this.harness.createAccount("CUSTOMER");
 		this.harness.deposit(from, "10.00");
@@ -154,8 +154,10 @@ class ManagementPortTest {
 			.toList();
 		assertThat(buckets).containsExactly("0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1.0", "2.5", "5.0",
 				"10.0", "+Inf");
+		// D-162's histograms so far: requests (T4) and the account lock wait (T5, D-163).
 		assertThat(scrape.lines().filter((line) -> line.startsWith("# TYPE ") && line.endsWith(" histogram")))
-			.containsExactly("# TYPE http_server_requests_seconds histogram");
+			.containsExactlyInAnyOrder("# TYPE http_server_requests_seconds histogram",
+					"# TYPE ledger_db_lock_wait_seconds histogram");
 		assertThat(scrape).doesNotContain("quantile=");
 	}
 

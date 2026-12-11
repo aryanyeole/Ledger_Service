@@ -28,6 +28,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import com.jayway.jsonpath.JsonPath;
 
+import io.micrometer.core.instrument.MeterRegistry;
+
 import dev.aryanyeole.ledgerapi.LedgerTestSupport.Totals;
 import dev.aryanyeole.ledgerapi.api.ApiKeyFilter;
 import dev.aryanyeole.ledgerapi.api.EdgeProbe;
@@ -60,8 +62,8 @@ class IdempotencyRollbackTest {
 		@Bean
 		@Primary
 		FailingPostingService failingPostingService(JdbcClient jdbc, WriteTransactions transactions,
-				ObjectProvider<BalanceCacheInvalidator> invalidator) {
-			return new FailingPostingService(jdbc, transactions, invalidator);
+				ObjectProvider<BalanceCacheInvalidator> invalidator, MeterRegistry meterRegistry) {
+			return new FailingPostingService(jdbc, transactions, invalidator, meterRegistry);
 		}
 
 	}
@@ -71,8 +73,8 @@ class IdempotencyRollbackTest {
 		final AtomicBoolean failNext = new AtomicBoolean();
 
 		FailingPostingService(JdbcClient jdbc, WriteTransactions transactions,
-				ObjectProvider<BalanceCacheInvalidator> invalidator) {
-			super(jdbc, transactions, invalidator);
+				ObjectProvider<BalanceCacheInvalidator> invalidator, MeterRegistry meterRegistry) {
+			super(jdbc, transactions, invalidator, meterRegistry);
 		}
 
 		@Override

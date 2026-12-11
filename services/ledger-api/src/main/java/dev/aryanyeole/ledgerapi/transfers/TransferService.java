@@ -13,6 +13,7 @@ import dev.aryanyeole.ledgerapi.api.ProblemCode;
 import dev.aryanyeole.ledgerapi.api.StoredOutcomeException;
 import dev.aryanyeole.ledgerapi.idempotency.IdempotencyService.Outcome;
 import dev.aryanyeole.ledgerapi.money.Money;
+import dev.aryanyeole.ledgerapi.posting.LockOperation;
 import dev.aryanyeole.ledgerapi.posting.PostingService;
 import dev.aryanyeole.ledgerapi.posting.PostingService.Leg;
 import dev.aryanyeole.ledgerapi.posting.PostingService.LockedAccounts;
@@ -39,7 +40,7 @@ class TransferService {
 	}
 
 	Outcome transfer(long from, long to, Money amount) {
-		LockedAccounts locked = this.postings.lock(List.of(from, to));
+		LockedAccounts locked = this.postings.lock(LockOperation.TRANSFER, List.of(from, to));
 		if (!TRANSFERABLE_TYPES.contains(locked.get(from).type())
 				|| !TRANSFERABLE_TYPES.contains(locked.get(to).type())) {
 			throw new StoredOutcomeException(HttpStatus.UNPROCESSABLE_CONTENT, ProblemCode.ACCOUNT_NOT_TRANSFERABLE,
