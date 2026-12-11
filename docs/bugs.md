@@ -40,6 +40,7 @@
 | BUG-021 | 2026-12-07 14:16 | M6 | A running worker told to stop while the broker doesn't answer takes 40 s to exit | none (component: settlement-worker) | fixed | 9a23381 (PR #96) |
 | BUG-022 | 2026-12-07 14:15 | M6 | A malformed KAFKA_BOOTSTRAP_SERVERS crashes the worker with exit 1 instead of config_invalid, exit 2 | none (component: settlement-worker) | fixed | b204282 (PR #97) |
 | BUG-023 | 2026-12-07 18:16 | M6 | POSTGRES_HOST or WORKER_METRICS_HOST with an empty host label crashes the worker with exit 1 | none (component: settlement-worker) | fixed | 66eb19f (PR #98) |
+| BUG-024 | 2026-12-07 21:00 | M6 | RedisOutageTest.flushed expects a cache miss while the gateway may still be bypassing Redis | none (component: ledger-api tests) | fixed | 24541db (PR #100) |
 
 ---
 
@@ -1246,4 +1247,36 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Regression test:** `tests/integration/test_host_settings.py` (real worker processes) and `test_config.py::test_host_rejected`. Red on `main`'s code: 6 of the 10 processes failed; the other 4 values were already refused. The integer cases (`test_integer_message_shows_only_a_parsed_value` and two more processes) were red on `2aaece9`: 8 failed. Green with the fixes.
 - **Decision Log impact:** D-180 amended.
 - **Summary (one sentence):** A malformed host name in `POSTGRES_HOST` or `WORKER_METRICS_HOST` crashed the worker with exit 1; every host-valued setting is now checked when the configuration loads, with exit 2.
+- **Notes:**
+
+---
+
+### BUG-024 — RedisOutageTest.flushed expects a cache miss while the gateway may still be bypassing Redis
+
+- **Found:** 2026-12-07 21:00 · M6 · planning T4 · a scratch copy of `main` at `d94f532` with T4's prototype applied (the prototype changes neither this test nor the Redis gateway)
+- **Status:** fixed
+- **Component:** ledger-api tests
+- **Property / invariant touched:** none of 1–7.
+- **Symptom:** `RedisOutageTest.flushed` failed once in a full ledger-api run:
+  ```
+  org.opentest4j.AssertionFailedError:
+  [flushed: K0 is a miss (Redis lost it)]
+  expected: 1.0
+   but was: 0.0
+  	at dev.aryanyeole.ledgerapi.accounts.RedisOutageTest.recover(RedisOutageTest.java:428)
+  	at dev.aryanyeole.ledgerapi.accounts.RedisOutageTest.flushed(RedisOutageTest.java:233)
+  ```
+  The last gateway line before it, at 21:00:24.858:
+  ```
+  Redis EVAL failed (RedisCommandTimeoutException); reads, populates and the lease bypass Redis for 1000 ms
+  ```
+- **How detected:** a local full-suite run on a slow machine: 11:47 min, against about 4 normally.
+- **Reproduction:** make a gateway command time out (`CLIENT PAUSE 500`), then replay a key whose Redis entry was flushed within the next second. The replay is counted as a bypass, not a miss.
+- **Time to diagnose:** a few minutes, from the gateway line just before the failure.
+- **Root cause:** after a failed command the gateway skips Redis for 1 s (D-137). `flushed` checked recovery straight after its burst, without waiting for that second to pass; `paused` already waited.
+- **Why it wasn't caught earlier:** `flushed` never takes Redis down, so it fails only when a command happens to exceed the 100 ms timeout, which takes a loaded machine.
+- **Fix:** `flushed` waits for the gateway before checking recovery. Commit `24541db` on `m6/t3b-bug-024-flushed-wait` · PR #100.
+- **Regression test:** `RedisOutageTest.flushedRecoveryWaitsOutAGatewayBypass`. Red without the wait (2026-12-07 21:31): `expected: 1.0 but was: 0.0`. Green with it.
+- **Decision Log impact:** none.
+- **Summary (one sentence):** A test expected a cache miss while the gateway could still be skipping Redis after a timeout; it now waits for the gateway first.
 - **Notes:**
