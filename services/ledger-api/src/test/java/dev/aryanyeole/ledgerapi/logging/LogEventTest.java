@@ -27,7 +27,9 @@ class LogEventTest {
 							"stored_amount_unrepresentable", Set.of("account_id", "source"),
 							"deadlock_detected", Set.of("sqlstate"),
 							"unhandled_exception", Set.of("exception_class"),
-							"version_unknown", Set.of("reason")));
+							"version_unknown", Set.of("reason"),
+							"outbox_backlog_sample_failed", Set.of("exception_class"),
+							"outbox_backlog_sample_recovered", Set.of("failed_samples")));
 	}
 
 	@Test

@@ -21,7 +21,8 @@ import dev.aryanyeole.ledgerapi.idempotency.IdempotencyKeyPurger;
 // No test context purges unless it opts in (D-126): the test application.properties turns both
 // purge switches off, and with the relay's off too nothing is scheduled at all (D-127). Same
 // annotations as DbRolePrivilegesTest, so this reuses that cached context and container. The main
-// config, read directly, enables and schedules the purge and gives the scheduler two threads.
+// config, read directly, enables and schedules the purge and gives the scheduler three threads
+// (relay, purge and outbox backlog sampler, D-164).
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest
 class IdempotencyKeyPurgeAbsentTest {
@@ -50,7 +51,7 @@ class IdempotencyKeyPurgeAbsentTest {
 		assertThat(main).isNotNull();
 		assertThat(String.valueOf(main.get("ledger.idempotency.purge.enabled"))).isEqualTo("true");
 		assertThat(String.valueOf(main.get("ledger.idempotency.purge.scheduled"))).isEqualTo("true");
-		assertThat(String.valueOf(main.get("spring.task.scheduling.pool.size"))).isEqualTo("2");
+		assertThat(String.valueOf(main.get("spring.task.scheduling.pool.size"))).isEqualTo("3");
 	}
 
 }

@@ -28,7 +28,13 @@ public enum LogEvent {
 	UNHANDLED_EXCEPTION(Level.ERROR, "exception_class"),
 
 	/** reason: unset or invalid; never the value. */
-	VERSION_UNKNOWN(Level.WARN, "reason");
+	VERSION_UNKNOWN(Level.WARN, "reason"),
+
+	/** Once per failure streak of the outbox backlog sampler (D-164), with the stack trace. */
+	OUTBOX_BACKLOG_SAMPLE_FAILED(Level.WARN, "exception_class"),
+
+	/** failed_samples: how many samples the streak that just ended failed (D-164). */
+	OUTBOX_BACKLOG_SAMPLE_RECOVERED(Level.INFO, "failed_samples");
 
 	/** The key-value pair that marks a line as an event line; its value is the LogEvent itself. */
 	static final String KEY = "event";
