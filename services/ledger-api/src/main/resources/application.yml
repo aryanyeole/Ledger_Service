@@ -37,9 +37,10 @@ spring:
   task:
     scheduling:
       pool:
-        # The relay (200 ms) and the idempotency key purge (5 min, runs until a short batch) each
-        # get a thread, so a long purge run can't hold up the relay's ticks (D-127).
-        size: 2
+        # The relay (200 ms), the idempotency key purge (5 min, runs until a short batch) and the
+        # outbox backlog sampler (5 s) each get a thread, so a long purge run or a sample stuck on
+        # a paused database can't hold up the relay's ticks (D-127, D-164).
+        size: 3
 
 ledger:
   outbox:
@@ -48,6 +49,11 @@ ledger:
       enabled: true
       scheduled: true
       bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    backlog:
+      # Tests turn both off in src/test/resources/application.properties (D-096, D-164);
+      # interval (5s) and statement-timeout (2s) keep their defaults.
+      enabled: true
+      scheduled: true
   idempotency:
     purge:
       # Tests turn both off in src/test/resources/application.properties (D-096, D-126);

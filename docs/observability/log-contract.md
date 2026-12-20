@@ -35,6 +35,8 @@ Registered in `LogEvent`; `emit()` refuses any other key set.
 | `deadlock_detected` | error | `sqlstate` | A request failed with 40P01: the lock order is broken. With stack trace |
 | `unhandled_exception` | error | `exception_class` | Any other exception behind a 500 from the catch-all handler. With stack trace |
 | `version_unknown` | warning | `reason` | Once at startup when `GIT_SHA` is `unset` or `invalid`. Never shows the value |
+| `outbox_backlog_sample_failed` | warning | `exception_class` | The first failed outbox backlog sample of a failure streak (D-164); later failures in the same streak write nothing. With stack trace |
+| `outbox_backlog_sample_recovered` | info | `failed_samples` | The first successful backlog sample after a failure streak; `failed_samples` is how many samples the streak failed |
 
 
 ## Worker events

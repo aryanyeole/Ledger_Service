@@ -24,7 +24,7 @@ import dev.aryanyeole.ledgerapi.idempotency.IdempotencyKeyPurger;
 // tick is registered as a fixed-delay task, which needs the shared @EnableScheduling to be active
 // without the relay's scheduler. The task's delay comes from ledger.idempotency.purge.interval
 // (5m by default, 7s when configured), not from the @Scheduled placeholder's own default, and the
-// scheduler has two threads. Each context's first tick runs a real purge against its own empty
+// scheduler has three threads (D-164). Each context's first tick runs a real purge against its own empty
 // container, which deletes nothing.
 class IdempotencyKeyPurgeScheduledTest {
 
@@ -47,7 +47,7 @@ class IdempotencyKeyPurgeScheduledTest {
 				.extracting(FixedDelayTask::getIntervalDuration)
 				.isEqualTo(Duration.ofMinutes(5));
 			assertThat(this.context.getBean(ThreadPoolTaskScheduler.class).getScheduledThreadPoolExecutor()
-				.getCorePoolSize()).as("scheduler threads").isEqualTo(2);
+				.getCorePoolSize()).as("scheduler threads").isEqualTo(3);
 		}
 
 	}
