@@ -7,7 +7,12 @@
   holder socket is exclusive on Windows, where the server's SO_REUSEADDR would otherwise let the
   worker bind a port that is already held; on Linux a listening holder is enough.
 - A worker that refuses its role opens no port: the role check comes first.
-Red evidence (D-051): starting the server before the role check makes the last test fail.
+- Histograms (D-162, D-163, D-182): before any record, every label combination of the three exists with exactly its
+  bucket list, pinned here as literals (the lock-wait one is ledger-api's LockWaitTimerTest.BUCKETS too), count 0,
+  and no quantile or summary series.
+- settlement_worker_build_info (D-161, D-182): one series, version = the harness's GIT_SHA, value 1.
+Red evidence (D-051): starting the server before the role check makes test_role_refusal_opens_no_metrics_port fail;
+removing the build_info set makes test_build_info_carries_the_version fail.
 """
 
 import json
@@ -19,12 +24,38 @@ import urllib.request
 from pathlib import Path
 
 from support import stack
+from support.exposition import body, bucket_bounds, parse, series, value
 from support.worker_process import GIT_SHA, start_worker
 
 TESTS = Path(__file__).resolve().parents[1]
 
 # Startup fails before the consumer is created, so these workers never reach a broker.
 NO_BROKER = "127.0.0.1:9"
+
+# D-162's bounds as the exposition writes them. LOCK_WAIT is the same list as ledger-api's LockWaitTimerTest.BUCKETS.
+LOCK_WAIT = ["0.001", "0.0025", "0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1.0", "2.5", "5.0", "+Inf"]
+RECORD_DURATION = ["0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1.0", "2.5", "5.0", "10.0", "30.0", "+Inf"]
+AUTHORIZE_TO_TERMINAL = ["0.5", "1.0", "2.5", "5.0", "10.0", "30.0", "60.0", "120.0", "300.0", "600.0", "1800.0", "+Inf"]
+HISTOGRAMS = {
+    "settlement_lock_wait_seconds": (
+        LOCK_WAIT,
+        [{"operation": o, "outcome": r} for o in ("settle", "release") for r in ("acquired", "timeout")],
+    ),
+    "settlement_authorize_to_terminal_seconds": (
+        AUTHORIZE_TO_TERMINAL,
+        [{"outcome": o} for o in ("settled", "released")],
+    ),
+    "settlement_record_duration_seconds": (
+        RECORD_DURATION,
+        [
+            {"outcome": o}
+            for o in (
+                "settled", "released", "duplicate_skipped", "payment_not_authorized", "own_event", "dead_lettered",
+                "retried", "offset_commit_failed",
+            )
+        ],
+    ),
+}
 
 
 def _events(lines: list[dict]) -> list[str]:
@@ -58,6 +89,37 @@ def test_metrics_endpoint(migrated_db, kafka, tmp_path):
 
         assert worker.stop() == 0, worker.diagnostics()
     assert [name for name in _events(worker.lines()) if name is not None][-1] == "worker_stopped"
+
+
+def _scrape_idle_worker(migrated_db, kafka, tmp_path, group: str) -> str:
+    """The /metrics text of a worker that has joined its group and processed nothing."""
+    with start_worker(database=migrated_db, bootstrap_servers=kafka.bootstrap_servers, group=group, log_dir=tmp_path) as worker:
+        worker.wait_for("worker_started")
+        text = body(worker.metrics_port())
+        assert worker.stop() == 0, worker.diagnostics()
+    return text
+
+
+def test_histograms_exist_from_startup_with_their_buckets(migrated_db, kafka, tmp_path):
+    text = _scrape_idle_worker(migrated_db, kafka, tmp_path, "metrics-histograms")
+    samples = parse(text)
+    for name, (bounds, label_sets) in HISTOGRAMS.items():
+        assert f"# TYPE {name} histogram" in text, name
+        assert sorted(sorted(dict(labels).items()) for labels in series(samples, f"{name}_count")) == sorted(
+            sorted(ls.items()) for ls in label_sets
+        ), name
+        for labels in label_sets:
+            assert bucket_bounds(samples, name, **labels) == bounds, (name, labels)
+            assert value(samples, f"{name}_count", **labels) == 0, (name, labels)
+            assert value(samples, f"{name}_sum", **labels) == 0, (name, labels)
+            assert all(value(samples, f"{name}_bucket", le=le, **labels) == 0 for le in bounds), (name, labels)
+    assert "quantile=" not in text
+    assert " summary" not in text
+
+
+def test_build_info_carries_the_version(migrated_db, kafka, tmp_path):
+    samples = parse(_scrape_idle_worker(migrated_db, kafka, tmp_path, "metrics-build-info"))
+    assert series(samples, "settlement_worker_build_info") == {frozenset({("version", GIT_SHA)}): 1}
 
 
 def _held_port() -> socket.socket:

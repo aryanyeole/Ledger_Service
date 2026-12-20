@@ -225,26 +225,36 @@ def wait_idle(fm, process_worker, group, timeout: float = 60) -> None:
 
 
 class EscrowHolder:
-    """Holds system:escrow FOR UPDATE as ledger_api_app on its own thread and event loop until
-    released (a granted row lock: ledger_api_app has UPDATE(balance) on accounts, D-034)."""
+    """Holds system:escrow FOR UPDATE on its own thread and event loop until released (a granted row lock:
+    ledger_api_app and settlement_worker both have UPDATE(balance) on accounts, D-034). As ledger_api_app by default,
+    rolled back on release; with as_worker=True, as settlement_worker (current_user is recorded for the test to
+    assert), committed on release. pid is the holder's backend; blocked() lists the backends waiting on it (D-052)."""
 
-    def __init__(self, fm) -> None:
+    def __init__(self, fm, *, as_worker: bool = False) -> None:
         self._fm = fm
+        self._as_worker = as_worker
         self._locked = threading.Event()
         self._release = threading.Event()
         self._error: BaseException | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
+        self.pid: int | None = None
+        self.current_user: str | None = None
 
     def _run(self) -> None:
         async def hold():
-            conn = await self._fm.app_db.connect()
+            conn = await (self._fm.worker_db if self._as_worker else self._fm.app_db).connect()
             try:
+                self.pid = await conn.fetchval("SELECT pg_backend_pid()")
+                self.current_user = await conn.fetchval("SELECT current_user")
                 tx = conn.transaction()
                 await tx.start()
                 await conn.fetch("SELECT id FROM accounts WHERE name = 'system:escrow' FOR UPDATE")
                 self._locked.set()
                 await asyncio.to_thread(self._release.wait)
-                await tx.rollback()
+                if self._as_worker:
+                    await tx.commit()
+                else:
+                    await tx.rollback()
             finally:
                 await conn.close()
 
@@ -259,6 +269,13 @@ class EscrowHolder:
         assert self._locked.wait(30), "the escrow lock was not taken"
         assert self._error is None, self._error
         return self
+
+    def blocked(self) -> list[int]:
+        """The backends whose lock wait the holder blocks right now (pg_blocking_pids), read on another connection."""
+        rows = worker_role(
+            self._fm, "SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", self.pid
+        )
+        return [r["pid"] for r in rows]
 
     def release(self) -> None:
         self._release.set()

@@ -30,6 +30,10 @@ partition is paused, and the worker keeps polling while it recommits on the D-10
 Records fetched but not processed stay uncommitted and are redelivered. A stop request is honoured
 between records, during a backoff and while a commit is pending (within one getmany wait), never
 between the DB commit and the offset commit.
+Each attempt that _step runs is observed once in settlement_record_duration_seconds{outcome} (D-182), from entering
+_step to the attempt's end, except one that ends the process (fatal, a refused reconnect). The observation is in
+memory and comes after the offset commit; between the DB commit and the offset commit the only addition is
+settlement.handle's in-memory authorize-to-terminal observation, so no I/O is added there (invariant 6).
 Faults (tests only), for FAULT_PAYMENT_ID only: at AFTER_PROCESSOR_BEFORE_DB / AFTER_DB_BEFORE_INVALIDATION
 (D-148, with or without Redis) / AFTER_DB_BEFORE_OFFSET log fault_injected, flush stdout and os._exit(86): no finally blocks, no LeaveGroup, no offset
 commit, exactly like a crash. RAISE_BEFORE_COMMIT logs fault_injected and raises a RuntimeError
@@ -277,21 +281,22 @@ async def process_record(
     commits: Commits,
     attempt: int,
     invalidator: balance_cache.BalanceInvalidator | None = None,
-) -> None:
+) -> str:
     """attempt: this run's number (D-108, D-112), passed to the processor. invalidator: present while Redis is
     configured and invalidation is on (D-148, D-152). After settlement.handle returns (a committed outcome for a
     known payment: every exception path leaves before this point), in this order: AFTER_DB_BEFORE_INVALIDATION,
-    the invalidation (never raises, bounded), AFTER_DB_BEFORE_OFFSET, the offset commit."""
+    the invalidation (never raises, bounded), AFTER_DB_BEFORE_OFFSET, the offset commit. Returns the record's
+    outcome (events.RECORD_OUTCOMES, D-182): own_event or settlement.handle's."""
     event = classify(record)
     tp = TopicPartition(record.topic, record.partition)
     if isinstance(event, OwnResultEvent):
         await commits.commit(tp, record.offset)
-        return
+        return events.OWN_EVENT
     position = events.RecordPosition(record.topic, record.partition, record.offset)
     decision = await _call_processor(event, attempt, config, position)
     _fault(config, AFTER_PROCESSOR_BEFORE_DB, event)
     try:
-        await settlement.handle(
+        outcome = await settlement.handle(
             session.conn,
             event,
             decision,
@@ -312,6 +317,7 @@ async def process_record(
     _fault(config, AFTER_DB_BEFORE_OFFSET, event)
     commits.arm(tp, record.offset, event)
     await commits.commit(tp, record.offset)
+    return outcome.value
 
 
 class Step(enum.Enum):
@@ -335,12 +341,19 @@ async def _step(
     invalidator: balance_cache.BalanceInvalidator | None = None,
 ) -> Step:
     """One record: reconnect if the connection was lost, process it; on failure, classify it and
-    dead-letter it, schedule a retry in place, or fail."""
+    dead-letter it, schedule a retry in place, or fail. The attempt is observed once in
+    settlement_record_duration_seconds (D-182), unless it ends the process (FATAL, REFUSED)."""
+    started = time.perf_counter_ns()
+
+    def ended(step: Step, outcome: str) -> Step:
+        metrics.HISTOGRAMS.record_processed(outcome, time.perf_counter_ns() - started)
+        return step
+
     log = structlog.get_logger()
     try:
         if session.broken:
             await session.reconnect()
-        await process_record(
+        outcome = await process_record(
             record, session=session, consumer=consumer, config=config, commits=commits,
             attempt=state.attempts(tp, record.offset) + 1, invalidator=invalidator,
         )
@@ -352,7 +365,7 @@ async def _step(
         # The offset stays pending; the loop pauses and recommits it (D-109).
         commits.failed(tp, record.offset, ex)
         state.succeeded(tp, record.offset)
-        return Step.OK
+        return ended(Step.OK, events.OFFSET_COMMIT_FAILED_OUTCOME)
     except Exception as ex:  # noqa: BLE001 - classified below (D-107)
         # settlement.handle's transaction context has exited by now (rolled back, or its outcome
         # unknown if the COMMIT itself failed), so no row or account lock is held during the backoff
@@ -372,18 +385,26 @@ async def _step(
         )
         if failure.error_class is ErrorClass.POISON or exhausted:
             try:
-                await _dead_letter(record, tp, ex, attempt, failure=failure, config=config, commits=commits, dlq=dlq)
+                landed = await _dead_letter(
+                    record, tp, ex, attempt, failure=failure, config=config, commits=commits, dlq=dlq
+                )
             except dlq_module.DlqUnavailable as unavailable:
                 # Transient (D-111): re-run the record later, its attempt count kept; no offset commit.
-                return _schedule_retry(
-                    record, tp, unavailable, failures.classify(unavailable), attempt,
-                    consumer=consumer, config=config, state=state, rng=rng,
+                return ended(
+                    _schedule_retry(
+                        record, tp, unavailable, failures.classify(unavailable), attempt,
+                        consumer=consumer, config=config, state=state, rng=rng,
+                    ),
+                    events.RETRIED,
                 )
             state.succeeded(tp, record.offset)
-            return Step.OK
-        return _schedule_retry(record, tp, ex, failure, attempt, consumer=consumer, config=config, state=state, rng=rng)
+            return ended(Step.OK, events.DEAD_LETTERED if landed else events.OFFSET_COMMIT_FAILED_OUTCOME)
+        return ended(
+            _schedule_retry(record, tp, ex, failure, attempt, consumer=consumer, config=config, state=state, rng=rng),
+            events.RETRIED,
+        )
     state.succeeded(tp, record.offset)
-    return Step.OK
+    return ended(Step.OK, outcome)
 
 
 def _schedule_retry(record, tp, ex, failure, attempt, *, consumer, config: Config, state: RetryState, rng) -> Step:
@@ -421,13 +442,14 @@ def _dead_letter_class(ex: BaseException) -> str:
 
 
 async def _dead_letter(record, tp: TopicPartition, ex: BaseException, attempts: int, *, failure, config: Config,
-                       commits, dlq) -> None:
+                       commits, dlq) -> bool:
     """D-111, in this order, after the settle transaction has rolled back: produce the original
     record to the DLQ and await its ack (DlqUnavailable if it fails or runs out of time), then
     message_dead_lettered and the counter, then commit offset+1 through the normal commit path (a
     failed commit becomes a pending commit, D-109). Never inside a DB transaction. dlq.event_id and
     the event's correlation_id come from the envelope whenever it parses, independently of the
-    checks after it (the record key, the payment row); if it doesn't parse, both stay absent (BUG-007)."""
+    checks after it (the record key, the payment row); if it doesn't parse, both stay absent (BUG-007).
+    Returns whether the offset commit landed (D-182's outcome)."""
     try:
         event = envelope.parse(record.value) if record.value is not None else None
     except InvalidEvent:
@@ -464,6 +486,8 @@ async def _dead_letter(record, tp: TopicPartition, ex: BaseException, attempts: 
         await commits.commit(tp, record.offset)
     except OffsetCommitFailed as commit_failed:
         commits.failed(tp, record.offset, commit_failed)
+        return False
+    return True
 
 
 def _processing_failed(log, record, ex: BaseException) -> None:

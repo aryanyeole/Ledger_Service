@@ -33,6 +33,7 @@ Exception (D-017): negative-control tests may deliberately violate invariants 6â
 - Don't touch `.env` or print secrets/API keys.
 - Logs are JSON and carry `correlation_id`.
 - When a decision is made that isn't in the Decision Log, say so explicitly so it can be added.
+- Never run git checkout --, git restore, git reset --hard, git clean or git stash drop on files with uncommitted task changes. Red-evidence mutations go through a script that applies and reverts one checked substitution, or through a commit you can revert (D-183).
 
 ## Git workflow (one task = one branch = one PR)
 - Branch from up-to-date `main`: `m<n>/t<k>-<short-slug>` (e.g. `m1/t2-balance-trigger`).
