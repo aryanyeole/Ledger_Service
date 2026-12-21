@@ -1,0 +1,132 @@
+# Recording rules (infra/prometheus/rules/recording.yml), each against exact expected values (D-169).
+rule_files:
+  - ../rules/recording.yml
+
+evaluation_interval: 5s
+
+tests:
+  # D-166's derived lag: the group's lag where >= 0; end - oldest where the raw lag is -1 (no commit). Another
+  # group's lag and another topic's offsets are ignored.
+  - name: settlement lag, a partition with raw lag -1 and another group present
+    interval: 5s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", topic="ledger.payments.v1", partition="0", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '3x12'
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", topic="ledger.payments.v1", partition="1", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '-1x12'
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", topic="ledger.payments.v1", partition="2", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '0x12'
+      - series: 'kafka_consumergroup_lag{consumergroup="someone-else", topic="ledger.payments.v1", partition="1", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '99x12'
+      - series: 'kafka_topic_partition_current_offset{topic="ledger.payments.v1", partition="0", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '10x12'
+      - series: 'kafka_topic_partition_current_offset{topic="ledger.payments.v1", partition="1", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '25x12'
+      - series: 'kafka_topic_partition_current_offset{topic="ledger.payments.v1", partition="2", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '7x12'
+      - series: 'kafka_topic_partition_oldest_offset{topic="ledger.payments.v1", partition="0", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '0x12'
+      - series: 'kafka_topic_partition_oldest_offset{topic="ledger.payments.v1", partition="1", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '20x12'
+      - series: 'kafka_topic_partition_oldest_offset{topic="ledger.payments.v1", partition="2", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '7x12'
+      - series: 'kafka_topic_partition_current_offset{topic="ledger.payments.dlq.v1", partition="0", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '500x12'
+      - series: 'kafka_topic_partition_oldest_offset{topic="ledger.payments.dlq.v1", partition="0", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '0x12'
+    promql_expr_test:
+      - expr: ledger:settlement_lag:partition
+        eval_time: 30s
+        exp_samples:
+          - labels: 'ledger:settlement_lag:partition{topic="ledger.payments.v1", partition="0"}'
+            value: 3
+          - labels: 'ledger:settlement_lag:partition{topic="ledger.payments.v1", partition="1", instance="kafka-exporter:9308", job="kafka-exporter"}'
+            value: 5
+          - labels: 'ledger:settlement_lag:partition{topic="ledger.payments.v1", partition="2"}'
+            value: 0
+      - expr: ledger:settlement_lag:sum
+        eval_time: 30s
+        exp_samples:
+          - labels: 'ledger:settlement_lag:sum'
+            value: 8
+
+  # A topic the exporter skips because the group has no commit on any partition: no group series at all.
+  - name: settlement lag, no group series for the topic
+    interval: 5s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{topic="ledger.payments.v1", partition="0", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '12x12'
+      - series: 'kafka_topic_partition_current_offset{topic="ledger.payments.v1", partition="1", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '4x12'
+      - series: 'kafka_topic_partition_oldest_offset{topic="ledger.payments.v1", partition="0", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '2x12'
+      - series: 'kafka_topic_partition_oldest_offset{topic="ledger.payments.v1", partition="1", instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '4x12'
+    promql_expr_test:
+      - expr: ledger:settlement_lag:partition
+        eval_time: 30s
+        exp_samples:
+          - labels: 'ledger:settlement_lag:partition{topic="ledger.payments.v1", partition="0", instance="kafka-exporter:9308", job="kafka-exporter"}'
+            value: 10
+          - labels: 'ledger:settlement_lag:partition{topic="ledger.payments.v1", partition="1", instance="kafka-exporter:9308", job="kafka-exporter"}'
+            value: 0
+      - expr: ledger:settlement_lag:sum
+        eval_time: 30s
+        exp_samples:
+          - labels: 'ledger:settlement_lag:sum'
+            value: 10
+
+  # Freshness at t = 600 s. a: lease = interval = 60, last run at 570 (age 30, bound 120, fresh). b: lease 120 > interval
+  # 60, last run at 400 (age 200, bound 240, fresh). c: lease off (0), last run at 470 (age 130, bound 120, stale).
+  # d: reconciliation disabled (no interval series, last_completed 0): no freshness series at all.
+  - name: reconciliation freshness bound, age and fresh flag
+    interval: 5s
+    input_series:
+      - series: 'ledger_reconciliation_interval_seconds{instance="a:8000", job="settlement-worker"}'
+        values: '60x120'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="a:8000", job="settlement-worker"}'
+        values: '60x120'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="a:8000", job="settlement-worker"}'
+        values: '570x120'
+      - series: 'ledger_reconciliation_interval_seconds{instance="b:8000", job="settlement-worker"}'
+        values: '60x120'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="b:8000", job="settlement-worker"}'
+        values: '120x120'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="b:8000", job="settlement-worker"}'
+        values: '400x120'
+      - series: 'ledger_reconciliation_interval_seconds{instance="c:8000", job="settlement-worker"}'
+        values: '60x120'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="c:8000", job="settlement-worker"}'
+        values: '0x120'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="c:8000", job="settlement-worker"}'
+        values: '470x120'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="d:8000", job="settlement-worker"}'
+        values: '0x120'
+    promql_expr_test:
+      - expr: ledger:reconciliation_freshness_bound:seconds
+        eval_time: 10m
+        exp_samples:
+          - labels: 'ledger:reconciliation_freshness_bound:seconds{instance="a:8000", job="settlement-worker"}'
+            value: 120
+          - labels: 'ledger:reconciliation_freshness_bound:seconds{instance="b:8000", job="settlement-worker"}'
+            value: 240
+          - labels: 'ledger:reconciliation_freshness_bound:seconds{instance="c:8000", job="settlement-worker"}'
+            value: 120
+      - expr: ledger:reconciliation_age:seconds
+        eval_time: 10m
+        exp_samples:
+          - labels: 'ledger:reconciliation_age:seconds{instance="a:8000", job="settlement-worker"}'
+            value: 30
+          - labels: 'ledger:reconciliation_age:seconds{instance="b:8000", job="settlement-worker"}'
+            value: 200
+          - labels: 'ledger:reconciliation_age:seconds{instance="c:8000", job="settlement-worker"}'
+            value: 130
+      - expr: ledger:reconciliation_fresh:bool
+        eval_time: 10m
+        exp_samples:
+          - labels: 'ledger:reconciliation_fresh:bool{instance="a:8000", job="settlement-worker"}'
+            value: 1
+          - labels: 'ledger:reconciliation_fresh:bool{instance="b:8000", job="settlement-worker"}'
+            value: 1
+          - labels: 'ledger:reconciliation_fresh:bool{instance="c:8000", job="settlement-worker"}'
+            value: 0

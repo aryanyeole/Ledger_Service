@@ -1,0 +1,193 @@
+# Alerting rules (D-169, D-171). No Alertmanager: "fired" means /api/v1/alerts shows the alert firing and an
+# ALERTS{alertstate="firing"} series exists. Evaluated every 5 s. Expressions, for:, signal intervals and worst-case
+# detection bounds: docs/observability/alerts.md. Alerts use derived series (D-166's lag, D-165's freshness), never the
+# raw kafka_consumergroup_lag. Every alert has promtool cases in infra/prometheus/tests/ where it fires and where it
+# must not, and its key guard is shown red by scripts\rules-mutations.ps1 (D-051).
+groups:
+  - name: ledger-alerts
+    rules:
+      # --- targets ---
+      - alert: SettlementWorkerDown
+        expr: up{job="settlement-worker"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "settlement-worker is down"
+          description: "Prometheus can't scrape {{ $labels.instance }}. Payments stay AUTHORIZED and reconciliation stops; ReconciliationStale co-fires."
+
+      - alert: LedgerApiDown
+        expr: up{job="ledger-api"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "ledger-api is down"
+          description: "Prometheus can't scrape {{ $labels.instance }}. Writes fail and the outbox relay is stopped."
+
+      - alert: KafkaExporterDown
+        expr: up{job="kafka-exporter"} == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "kafka-exporter is down"
+          description: "Prometheus can't scrape {{ $labels.instance }}, so settlement lag is invisible and SettlementLagNotDraining can't fire (D-166)."
+
+      # --- ledger-api ---
+      - alert: HikariPendingConnections
+        expr: hikaricp_connections_pending > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "requests are waiting for a database connection"
+          description: "Pool {{ $labels.pool }} on {{ $labels.instance }} has had threads waiting for a connection for 30 s; requests start failing at Hikari's 30 s connectionTimeout (chaos #2)."
+
+      - alert: OutboxBacklogOld
+        expr: ledger_outbox_oldest_unpublished_age_seconds{owned="true"} > 60
+        labels:
+          severity: critical
+        annotations:
+          summary: "the outbox relay isn't publishing"
+          description: "The oldest unpublished {{ $labels.topic }} row is over 60 s old; a healthy relay batch holds a row at most 45 s (chaos #3, D-164)."
+
+      - alert: OutboxSamplerStale
+        expr: time() - ledger_outbox_backlog_sampled_seconds > 30
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "the outbox backlog sampler has stopped succeeding"
+          description: '{{ $labels.instance }} has had no successful backlog sample for over 30 s, so the outbox gauges are stale (D-164).'
+
+      - alert: OutboxUnownedTopicRows
+        expr: ledger_outbox_unpublished_rows{owned="false"} > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "outbox rows for a topic no relay publishes"
+          description: '{{ $labels.topic }} has unpublished outbox rows and no relay owns it, so they will never be published (D-079, D-164).'
+
+      # --- settlement ---
+      # Lag has been above 0 for the whole 2 m window and is at its window maximum: a worker that is dead, stuck or
+      # falling behind. A draining backlog is below its window maximum.
+      - alert: SettlementLagNotDraining
+        expr: >-
+          min_over_time(ledger:settlement_lag:sum[2m]) > 0
+          and ledger:settlement_lag:sum >= max_over_time(ledger:settlement_lag:sum[2m])
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "settlement lag isn't draining"
+          description: "The settlement-worker group's derived lag has been above 0 for 3 m and isn't shrinking; the worker is dead, stuck or falling behind (D-166)."
+
+      # The worker creates a labelled counter on its first increment, so its first sample is already 1 and increase()
+      # can't see it; the unless ... offset term catches a series that appeared within the window.
+      - alert: DeadLetterProduced
+        expr: >-
+          increase(settlement_dead_letters_total[5m]) > 0
+          or (settlement_dead_letters_total unless settlement_dead_letters_total offset 5m)
+        labels:
+          severity: critical
+        annotations:
+          summary: "a record was dead-lettered"
+          description: '{{ $labels.instance }} dead-lettered a {{ $labels.error_class }} record to ledger.payments.dlq.v1; its payment stays AUTHORIZED until it is replayed (D-111, D-125).'
+
+      - alert: DeadlockDetected
+        expr: >-
+          increase(ledger_db_deadlocks_total[5m]) > 0
+          or increase(settlement_retries_total{sqlstate="40P01"}[5m]) > 0
+          or (settlement_retries_total{sqlstate="40P01"} unless settlement_retries_total{sqlstate="40P01"} offset 5m)
+        labels:
+          severity: warning
+        annotations:
+          summary: "a database deadlock (40P01)"
+          description: '{{ $labels.instance }} hit a 40P01. It was handled (the API returns 500, the worker retries), but a deadlock points at a lock-order bug (invariant 4, D-050).'
+
+      # --- reconciliation ---
+      - alert: LedgerDrift
+        expr: >-
+          (ledger_drift_accounts > 0 or ledger_entries_global_sum != 0 or ledger_escrow_drift_amount != 0)
+          and on (instance, job) (ledger:reconciliation_fresh:bool == 1)
+        labels:
+          severity: critical
+        annotations:
+          summary: "the ledger has drifted"
+          description: "The last reconciliation run on {{ $labels.instance }} found drift (an account's balance, the global entries sum or ESCROW against AUTHORIZED payments). Drift alerts at its first non-zero value (D-170)."
+
+      # Cluster-wide: with the lease only the holder completes runs, so the newest completed run counts, against
+      # 3 x max(lease TTL, interval) = 1.5 x the largest freshness bound. A worker that hasn't completed a run since it
+      # started exports 0, so its wait counts from its process start, not from 1970: otherwise every restart goes
+      # pending at once and races its first run (which a lease still held by the old process delays by an interval).
+      # Without process_start_time_seconds the wait falls back to the last-completed timestamp.
+      - alert: ReconciliationStale
+        expr: >-
+          absent(ledger_reconciliation_interval_seconds)
+          or min(
+            time() - (
+              ledger_reconciliation_last_completed_timestamp_seconds > on (instance, job) process_start_time_seconds
+              or on (instance, job) process_start_time_seconds
+              or ledger_reconciliation_last_completed_timestamp_seconds
+            )
+            and on (instance, job) ledger_reconciliation_interval_seconds
+          ) > 1.5 * max(ledger:reconciliation_freshness_bound:seconds)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "no reconciliation run is completing"
+          description: "Either no worker has reconciliation enabled (absent() also fires while the worker is down, alongside SettlementWorkerDown) or no run has completed in 3 x max(lease TTL, interval) (D-165)."
+
+      # 300 s is 10 x SLO-3's 30 s: such a payment isn't slow, it is stuck (dead-lettered, or a processor outage far
+      # past the 30 s retry cap). A payment that never terminates is outside SLO-3 (D-170).
+      - alert: OldestAuthorizedPaymentAge
+        expr: >-
+          ledger_oldest_authorized_payment_age_seconds > 300
+          and on (instance, job) (ledger:reconciliation_fresh:bool == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: "a payment has been AUTHORIZED for over 5 minutes"
+          description: "The oldest AUTHORIZED payment seen by {{ $labels.instance }}'s last reconciliation run is over 300 s old; its money is held in ESCROW (D-165)."
+
+      # --- cache invalidation (sent and failed are exclusive outcomes; 0/0 is NaN and never fires) ---
+      - alert: BalanceInvalidationFailingWorker
+        expr: >-
+          sum by (instance, job) (rate(settlement_balance_invalidations_total{result="failed"}[5m]))
+          / sum by (instance, job) (rate(settlement_balance_invalidations_total[5m])) > 0.5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "most of the worker's balance invalidations are failing"
+          description: "Over half of {{ $labels.instance }}'s balance invalidations failed in the last 5 m; balances are stale up to the cache TTL (D-142, D-152)."
+
+      - alert: BalanceInvalidationFailingApi
+        expr: >-
+          sum by (instance, job) (rate(ledger_balance_cache_invalidation_total{result="failed"}[5m]))
+          / sum by (instance, job) (rate(ledger_balance_cache_invalidation_total[5m])) > 0.5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "most of the API's balance invalidations are failing"
+          description: "Over half of {{ $labels.instance }}'s balance invalidations failed in the last 5 m; balances are stale up to the cache TTL (D-142, D-147)."
+
+      # --- SLO burn (D-170); one alert per slo label value ---
+      - alert: SLOFastBurn
+        expr: slo:burn_rate:rate1h > 8.4 and on (slo) slo:burn_rate:rate5m > 8.4
+        labels:
+          severity: critical
+        annotations:
+          summary: "SLO {{ $labels.slo }} is burning its error budget fast"
+          description: "Burn rate above 8.4 over both 1 h and 5 m, about 5% of the 7-day budget in an hour (D-170)."
+
+      - alert: SLOSlowBurn
+        expr: slo:burn_rate:rate6h > 2.8 and on (slo) slo:burn_rate:rate30m > 2.8
+        labels:
+          severity: warning
+        annotations:
+          summary: "SLO {{ $labels.slo }} is burning its error budget"
+          description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."

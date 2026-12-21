@@ -1,0 +1,214 @@
+# SLO burn alerts (infra/prometheus/rules/alerts.yml; D-170's multiwindow burn rates): each fires, and each stays
+# quiet just under its threshold, for every SLO; each window pair's short and long guards are shown on SLO-1.
+# The burn alerts have no for: clause, so evaluating every minute (the samples' interval) gives the same result as 5 s,
+# over the 6 h windows, much faster.
+rule_files:
+  - ../rules/slo.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: "burn 9 over every window: both alerts fire, every SLO"
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments"}'
+        values: '0+99100x420'
+      - series: 'http_server_requests_seconds_bucket{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments", le="0.25"}'
+        values: '0+90181x420'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/transfers"}'
+        values: '0+900x420'
+      - series: 'settlement_authorize_to_terminal_seconds_count{instance="settlement-worker:8000", job="settlement-worker", outcome="settled"}'
+        values: '0+1000x420'
+      - series: 'settlement_authorize_to_terminal_seconds_bucket{instance="settlement-worker:8000", job="settlement-worker", outcome="settled", le="30.0"}'
+        values: '0+910x420'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: SLOFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: write_availability
+            exp_annotations:
+              summary: "SLO write_availability is burning its error budget fast"
+              description: "Burn rate above 8.4 over both 1 h and 5 m, about 5% of the 7-day budget in an hour (D-170)."
+          - exp_labels:
+              severity: critical
+              slo: write_latency
+            exp_annotations:
+              summary: "SLO write_latency is burning its error budget fast"
+              description: "Burn rate above 8.4 over both 1 h and 5 m, about 5% of the 7-day budget in an hour (D-170)."
+          - exp_labels:
+              severity: critical
+              slo: settlement_timeliness
+            exp_annotations:
+              summary: "SLO settlement_timeliness is burning its error budget fast"
+              description: "Burn rate above 8.4 over both 1 h and 5 m, about 5% of the 7-day budget in an hour (D-170)."
+      - eval_time: 7h
+        alertname: SLOSlowBurn
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: write_availability
+            exp_annotations:
+              summary: "SLO write_availability is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+          - exp_labels:
+              severity: warning
+              slo: write_latency
+            exp_annotations:
+              summary: "SLO write_latency is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+          - exp_labels:
+              severity: warning
+              slo: settlement_timeliness
+            exp_annotations:
+              summary: "SLO settlement_timeliness is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+
+  - name: "burn 8.39, just under the fast threshold: SLOFastBurn quiet, SLOSlowBurn fires, every SLO"
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments"}'
+        values: '0+99161x420'
+      - series: 'http_server_requests_seconds_bucket{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments", le="0.25"}'
+        values: '0+90841.3921x420'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/transfers"}'
+        values: '0+839x420'
+      - series: 'settlement_authorize_to_terminal_seconds_count{instance="settlement-worker:8000", job="settlement-worker", outcome="settled"}'
+        values: '0+1000x420'
+      - series: 'settlement_authorize_to_terminal_seconds_bucket{instance="settlement-worker:8000", job="settlement-worker", outcome="settled", le="30.0"}'
+        values: '0+916.1x420'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: SLOFastBurn
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: SLOSlowBurn
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: write_availability
+            exp_annotations:
+              summary: "SLO write_availability is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+          - exp_labels:
+              severity: warning
+              slo: write_latency
+            exp_annotations:
+              summary: "SLO write_latency is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+          - exp_labels:
+              severity: warning
+              slo: settlement_timeliness
+            exp_annotations:
+              summary: "SLO settlement_timeliness is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+
+  - name: "burn 3, over the slow threshold only: SLOSlowBurn fires, every SLO"
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments"}'
+        values: '0+99700x420'
+      - series: 'http_server_requests_seconds_bucket{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments", le="0.25"}'
+        values: '0+96709x420'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/transfers"}'
+        values: '0+300x420'
+      - series: 'settlement_authorize_to_terminal_seconds_count{instance="settlement-worker:8000", job="settlement-worker", outcome="settled"}'
+        values: '0+1000x420'
+      - series: 'settlement_authorize_to_terminal_seconds_bucket{instance="settlement-worker:8000", job="settlement-worker", outcome="settled", le="30.0"}'
+        values: '0+970x420'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: SLOFastBurn
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: SLOSlowBurn
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: write_availability
+            exp_annotations:
+              summary: "SLO write_availability is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+          - exp_labels:
+              severity: warning
+              slo: write_latency
+            exp_annotations:
+              summary: "SLO write_latency is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+          - exp_labels:
+              severity: warning
+              slo: settlement_timeliness
+            exp_annotations:
+              summary: "SLO settlement_timeliness is burning its error budget"
+              description: "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170)."
+
+  - name: "burn 2.79, just under the slow threshold: both quiet, every SLO"
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments"}'
+        values: '0+99721x420'
+      - series: 'http_server_requests_seconds_bucket{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments", le="0.25"}'
+        values: '0+96938.7841x420'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/transfers"}'
+        values: '0+279x420'
+      - series: 'settlement_authorize_to_terminal_seconds_count{instance="settlement-worker:8000", job="settlement-worker", outcome="settled"}'
+        values: '0+1000x420'
+      - series: 'settlement_authorize_to_terminal_seconds_bucket{instance="settlement-worker:8000", job="settlement-worker", outcome="settled", le="30.0"}'
+        values: '0+972.1x420'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: SLOFastBurn
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: SLOSlowBurn
+        exp_alerts: []
+
+  - name: "SLO-1 a 5 m spike after a clean hour (burn about 20 over 5 m, under 2 over 1 h): SLOFastBurn quiet"
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments"}'
+        values: '0+100000x420'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/transfers"}'
+        values: '0x415 2000+2000x4'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: SLOFastBurn
+        exp_alerts: []
+
+  - name: "SLO-1 recovered for 10 m after 50 m at burn about 20 (over 8.4 over 1 h, 0 over 5 m): SLOFastBurn quiet"
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments"}'
+        values: '0+100000x421'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/transfers"}'
+        values: '0x360 2000+2000x49 100000x10'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: SLOFastBurn
+        exp_alerts: []
+
+  - name: "SLO-1 a 30 m burst after a clean 6 h (about 5 over 30 m, under 0.5 over 6 h): SLOSlowBurn quiet"
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments"}'
+        values: '0+100000x420'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/transfers"}'
+        values: '0x390 500+500x29'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: SLOSlowBurn
+        exp_alerts: []
+
+  - name: "SLO-1 recovered for 35 m after 6 h at burn 5 (4 over 6 h, 0 over 30 m): SLOSlowBurn quiet"
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SUCCESS", status="201", uri="/v1/payments"}'
+        values: '0+100000x421'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/transfers"}'
+        values: '0 500+500x349 175000x70'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: SLOSlowBurn
+        exp_alerts: []

@@ -1,0 +1,36 @@
+# The 7-day SLO rules (infra/prometheus/rules/slo.yml, group slo-7d, interval 60 s), against exact values (D-169).
+# Values marked "exact IEEE result" are the float the rule's arithmetic produces; the comment gives the decimal it
+# stands for. promtool 3.13.7 compares floats exactly, and its fuzzy_compare allows only 1 ULP.
+rule_files:
+  - ../rules/slo.yml
+
+# The group's own interval; nothing here has a for: clause.
+evaluation_interval: 1m
+
+
+tests:
+  # The 7-day group (interval 60 s): SLO-1 at 1-hour samples over 8 days, 1999 x 201 and 1 x 500 per hour: ratio
+  # 0.0005, burn 0.5, budget remaining 0.5.
+  - name: SLO 7-day error ratio, burn rate and budget remaining
+    interval: 1h
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="X", status="201", uri="/v1/payments"}'
+        values: '0+1999x200'
+      - series: 'http_server_requests_seconds_count{application="ledger-api", instance="ledger-api:8081", job="ledger-api", error="none", exception="none", method="POST", outcome="X", status="500", uri="/v1/payments"}'
+        values: '0+1x200'
+    promql_expr_test:
+      - expr: slo:error_ratio:rate7d
+        eval_time: 8d
+        exp_samples:
+          - labels: 'slo:error_ratio:rate7d{slo="write_availability"}'
+            value: 0.0005
+      - expr: slo:burn_rate:rate7d
+        eval_time: 8d
+        exp_samples:
+          - labels: 'slo:burn_rate:rate7d{slo="write_availability"}'
+            value: 0.49999999999999956  # 0.5; exact IEEE result, promtool compares floats exactly
+      - expr: slo:error_budget_remaining:ratio7d
+        eval_time: 8d
+        exp_samples:
+          - labels: 'slo:error_budget_remaining:ratio7d{slo="write_availability"}'
+            value: 0.5000000000000004  # 0.5; exact IEEE result, promtool compares floats exactly

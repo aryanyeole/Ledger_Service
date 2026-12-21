@@ -72,3 +72,19 @@ jobs:
           NEGATIVE_CONTROL_ITERATIONS: "3"
           # D-087: CI gates correctness only; the local run's lock-wait figures are the published ones.
           LOCK_ORDER_ROUNDS: "1"
+
+  observability:
+    name: observability
+    # D-169: config and rule checks plus the promtool rule tests, through the pinned Prometheus image (D-168).
+    runs-on: ubuntu-24.04
+    # Provisional: about 1 min locally (slo_alerts_test.yml's 6 h windows take most of it); D-134's method once runs exist.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: promtool check config, check rules, test rules
+        run: >-
+          docker run --rm -v "$PWD/infra/prometheus:/etc/prometheus:ro" --entrypoint sh prom/prometheus:v3.13.7 -c
+          'set -e; cd /etc/prometheus;
+          promtool check config prometheus.yml;
+          promtool check rules rules/*.yml;
+          cd tests; promtool test rules *_test.yml'

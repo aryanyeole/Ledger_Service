@@ -1,0 +1,772 @@
+# Alerting rules (infra/prometheus/rules/alerts.yml, D-169): every alert has a case where it fires and one where it
+# must not. The SLO burn alerts are in slo_alerts_test.yml. Evaluated every 5 s, as in Compose; series are sampled
+# every 5 s (the scrape interval) unless a test says otherwise. Instances: settlement-worker:8000, ledger-api:8081,
+# kafka-exporter:9308. A second worker, settlement-worker-2:8000, stands for a stale or non-holding instance.
+rule_files:
+  - ../rules/recording.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 5s
+
+tests:
+  # --- targets: down for 30 s fires; one failed scrape doesn't ---
+  - name: targets down for 30 s fire
+    interval: 5s
+    input_series:
+      - series: 'up{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '1x5 0x30'
+      - series: 'up{instance="ledger-api:8081", job="ledger-api"}'
+        values: '1x5 0x30'
+      - series: 'up{instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '1x5 0x30'
+    alert_rule_test:
+      # Down since 30 s: pending, not firing, at 55 s.
+      - eval_time: 55s
+        alertname: SettlementWorkerDown
+        exp_alerts: []
+      - eval_time: 55s
+        alertname: LedgerApiDown
+        exp_alerts: []
+      - eval_time: 55s
+        alertname: KafkaExporterDown
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: SettlementWorkerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: settlement-worker:8000
+              job: settlement-worker
+            exp_annotations:
+              summary: "settlement-worker is down"
+              description: "Prometheus can't scrape settlement-worker:8000. Payments stay AUTHORIZED and reconciliation stops; ReconciliationStale co-fires."
+      - eval_time: 65s
+        alertname: LedgerApiDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: ledger-api:8081
+              job: ledger-api
+            exp_annotations:
+              summary: "ledger-api is down"
+              description: "Prometheus can't scrape ledger-api:8081. Writes fail and the outbox relay is stopped."
+      - eval_time: 65s
+        alertname: KafkaExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: kafka-exporter:9308
+              job: kafka-exporter
+            exp_annotations:
+              summary: "kafka-exporter is down"
+              description: "Prometheus can't scrape kafka-exporter:9308, so settlement lag is invisible and SettlementLagNotDraining can't fire (D-166)."
+
+  - name: one failed scrape doesn't fire
+    interval: 5s
+    input_series:
+      - series: 'up{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '1x5 0 1x30'
+      - series: 'up{instance="ledger-api:8081", job="ledger-api"}'
+        values: '1x5 0 1x30'
+      - series: 'up{instance="kafka-exporter:9308", job="kafka-exporter"}'
+        values: '1x5 0 1x30'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: SettlementWorkerDown
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: LedgerApiDown
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: KafkaExporterDown
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: SettlementWorkerDown
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: LedgerApiDown
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: KafkaExporterDown
+        exp_alerts: []
+
+  # --- Hikari: pending for 30 s fires; a 20 s burst doesn't ---
+  - name: Hikari pending for 30 s fires
+    interval: 5s
+    input_series:
+      - series: 'hikaricp_connections_pending{application="ledger-api", instance="ledger-api:8081", job="ledger-api", pool="HikariPool-1"}'
+        values: '0x5 2x30'
+    alert_rule_test:
+      - eval_time: 55s
+        alertname: HikariPendingConnections
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: HikariPendingConnections
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              application: ledger-api
+              instance: ledger-api:8081
+              job: ledger-api
+              pool: HikariPool-1
+            exp_annotations:
+              summary: "requests are waiting for a database connection"
+              description: "Pool HikariPool-1 on ledger-api:8081 has had threads waiting for a connection for 30 s; requests start failing at Hikari's 30 s connectionTimeout (chaos #2)."
+
+  - name: Hikari pending for 20 s doesn't fire
+    interval: 5s
+    input_series:
+      - series: 'hikaricp_connections_pending{application="ledger-api", instance="ledger-api:8081", job="ledger-api", pool="HikariPool-1"}'
+        values: '0x5 3x3 0x30'
+    alert_rule_test:
+      - eval_time: 40s
+        alertname: HikariPendingConnections
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: HikariPendingConnections
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HikariPendingConnections
+        exp_alerts: []
+
+  # --- outbox ---
+  # The owned topic's oldest row ages 5 s per step from 30 s: 60 at 85 s (not over), 65 at 90 s. An unowned topic's
+  # 1000 s age is OutboxUnownedTopicRows' business, not this alert's.
+  - name: outbox backlog over 60 s fires, only for the owned topic
+    interval: 5s
+    input_series:
+      - series: 'ledger_outbox_oldest_unpublished_age_seconds{application="ledger-api", instance="ledger-api:8081", job="ledger-api", owned="true", topic="ledger.payments.v1"}'
+        values: '0x5 5+5x30'
+      - series: 'ledger_outbox_oldest_unpublished_age_seconds{application="ledger-api", instance="ledger-api:8081", job="ledger-api", owned="false", topic="ledger.audit.v1"}'
+        values: '1000+5x35'
+    alert_rule_test:
+      - eval_time: 85s
+        alertname: OutboxBacklogOld
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: OutboxBacklogOld
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              application: ledger-api
+              instance: ledger-api:8081
+              job: ledger-api
+              owned: "true"
+              topic: ledger.payments.v1
+            exp_annotations:
+              summary: "the outbox relay isn't publishing"
+              description: "The oldest unpublished ledger.payments.v1 row is over 60 s old; a healthy relay batch holds a row at most 45 s (chaos #3, D-164)."
+
+  # The sampler's gauge is its last success on the app's wall clock. It stops advancing at 50 s: 35 s old at 85 s
+  # (pending), firing 15 s later.
+  - name: outbox sampler stopped for over 30 s fires
+    interval: 5s
+    input_series:
+      - series: 'ledger_outbox_backlog_sampled_seconds{application="ledger-api", instance="ledger-api:8081", job="ledger-api"}'
+        values: '0+5x10 50x30'
+    alert_rule_test:
+      - eval_time: 90s
+        alertname: OutboxSamplerStale
+        exp_alerts: []
+      - eval_time: 105s
+        alertname: OutboxSamplerStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              application: ledger-api
+              instance: ledger-api:8081
+              job: ledger-api
+            exp_annotations:
+              summary: "the outbox backlog sampler has stopped succeeding"
+              description: "ledger-api:8081 has had no successful backlog sample for over 30 s, so the outbox gauges are stale (D-164)."
+
+  # At startup the gauge is 0 until the first success (5 s later): one scrape sees it, the alert goes pending and
+  # resolves. A healthy sampler keeps the gauge at the current time.
+  - name: outbox sampler's startup 0 and a healthy sampler don't fire
+    interval: 5s
+    input_series:
+      - series: 'ledger_outbox_backlog_sampled_seconds{application="ledger-api", instance="ledger-api:8081", job="ledger-api"}'
+        values: '_x24 0 125+5x20'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: OutboxSamplerStale
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: OutboxSamplerStale
+        exp_alerts: []
+      - eval_time: 220s
+        alertname: OutboxSamplerStale
+        exp_alerts: []
+
+  # A sampler that never succeeds after startup keeps the gauge at 0: that is stale too.
+  - name: outbox sampler that never succeeds fires
+    interval: 5s
+    input_series:
+      - series: 'ledger_outbox_backlog_sampled_seconds{application="ledger-api", instance="ledger-api:8081", job="ledger-api"}'
+        values: '_x24 0x20'
+    alert_rule_test:
+      - eval_time: 130s
+        alertname: OutboxSamplerStale
+        exp_alerts: []
+      - eval_time: 140s
+        alertname: OutboxSamplerStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              application: ledger-api
+              instance: ledger-api:8081
+              job: ledger-api
+            exp_annotations:
+              summary: "the outbox backlog sampler has stopped succeeding"
+              description: "ledger-api:8081 has had no successful backlog sample for over 30 s, so the outbox gauges are stale (D-164)."
+
+  - name: unpublished rows for an unowned topic fire; owned rows and an empty unowned topic don't
+    interval: 5s
+    input_series:
+      - series: 'ledger_outbox_unpublished_rows{application="ledger-api", instance="ledger-api:8081", job="ledger-api", owned="false", topic="ledger.audit.v1"}'
+        values: '0x5 3x10'
+      - series: 'ledger_outbox_unpublished_rows{application="ledger-api", instance="ledger-api:8081", job="ledger-api", owned="true", topic="ledger.payments.v1"}'
+        values: '500x15'
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: OutboxUnownedTopicRows
+        exp_alerts: []
+      - eval_time: 35s
+        alertname: OutboxUnownedTopicRows
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              application: ledger-api
+              instance: ledger-api:8081
+              job: ledger-api
+              owned: "false"
+              topic: ledger.audit.v1
+            exp_annotations:
+              summary: "outbox rows for a topic no relay publishes"
+              description: "ledger.audit.v1 has unpublished outbox rows and no relay owns it, so they will never be published (D-079, D-164)."
+
+  # --- settlement lag (derived, D-166) ---
+  # Lag 0 until 295 s, then 10 and stuck: the 2 m window is all above 0 from 415 s, pending, firing a minute later.
+  - name: stuck settlement lag fires
+    interval: 5s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", instance="kafka-exporter:9308", job="kafka-exporter", partition="0", topic="ledger.payments.v1"}'
+        values: '0x59 10x80'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: SettlementLagNotDraining
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SettlementLagNotDraining
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "settlement lag isn't draining"
+              description: "The settlement-worker group's derived lag has been above 0 for 3 m and isn't shrinking; the worker is dead, stuck or falling behind (D-166)."
+
+  - name: growing settlement lag fires
+    interval: 5s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", instance="kafka-exporter:9308", job="kafka-exporter", partition="0", topic="ledger.payments.v1"}'
+        values: '0x59 0+5x80'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: SettlementLagNotDraining
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SettlementLagNotDraining
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "settlement lag isn't draining"
+              description: "The settlement-worker group's derived lag has been above 0 for 3 m and isn't shrinking; the worker is dead, stuck or falling behind (D-166)."
+
+  # A backlog of 1000 draining 5 per step stays above 0 for the whole test but is always below its window maximum.
+  - name: draining settlement backlog doesn't fire
+    interval: 5s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", instance="kafka-exporter:9308", job="kafka-exporter", partition="0", topic="ledger.payments.v1"}'
+        values: '1000-5x140'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SettlementLagNotDraining
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SettlementLagNotDraining
+        exp_alerts: []
+
+  # Partition 1 has never had a commit: the exporter reports lag -1 there. Its end and oldest offsets are equal, so
+  # its derived lag is 0, and partition 0's is 0: nothing to drain.
+  - name: raw lag -1 on a partition with nothing to read doesn't fire
+    interval: 5s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", instance="kafka-exporter:9308", job="kafka-exporter", partition="0", topic="ledger.payments.v1"}'
+        values: '0x140'
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", instance="kafka-exporter:9308", job="kafka-exporter", partition="1", topic="ledger.payments.v1"}'
+        values: '-1x140'
+      - series: 'kafka_topic_partition_current_offset{instance="kafka-exporter:9308", job="kafka-exporter", partition="0", topic="ledger.payments.v1"}'
+        values: '500x140'
+      - series: 'kafka_topic_partition_oldest_offset{instance="kafka-exporter:9308", job="kafka-exporter", partition="0", topic="ledger.payments.v1"}'
+        values: '0x140'
+      - series: 'kafka_topic_partition_current_offset{instance="kafka-exporter:9308", job="kafka-exporter", partition="1", topic="ledger.payments.v1"}'
+        values: '100x140'
+      - series: 'kafka_topic_partition_oldest_offset{instance="kafka-exporter:9308", job="kafka-exporter", partition="1", topic="ledger.payments.v1"}'
+        values: '100x140'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SettlementLagNotDraining
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SettlementLagNotDraining
+        exp_alerts: []
+
+  # The same uncommitted partition while events arrive and nothing consumes them: raw lag stays -1, derived lag
+  # (end - oldest) grows, and the alert fires.
+  - name: raw lag -1 with a growing uncommitted partition fires
+    interval: 5s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", instance="kafka-exporter:9308", job="kafka-exporter", partition="0", topic="ledger.payments.v1"}'
+        values: '0x140'
+      - series: 'kafka_consumergroup_lag{consumergroup="settlement-worker", instance="kafka-exporter:9308", job="kafka-exporter", partition="1", topic="ledger.payments.v1"}'
+        values: '-1x140'
+      - series: 'kafka_topic_partition_current_offset{instance="kafka-exporter:9308", job="kafka-exporter", partition="1", topic="ledger.payments.v1"}'
+        values: '100+1x140'
+      - series: 'kafka_topic_partition_oldest_offset{instance="kafka-exporter:9308", job="kafka-exporter", partition="1", topic="ledger.payments.v1"}'
+        values: '100x140'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SettlementLagNotDraining
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SettlementLagNotDraining
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "settlement lag isn't draining"
+              description: "The settlement-worker group's derived lag has been above 0 for 3 m and isn't shrinking; the worker is dead, stuck or falling behind (D-166)."
+
+  # --- dead letters: the labelled counter appears at 60 s with value 1 (created on first increment), stays 1, and
+  # becomes 2 at 505 s. The first appearance fires for 5 m; a counter unchanged for 5 m doesn't. ---
+  - name: dead letter fires on first appearance and on increase, not on an unchanged counter
+    interval: 5s
+    input_series:
+      - series: 'settlement_dead_letters_total{error_class="PoisonPayload", instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '_x12 1x88 2x40'
+    alert_rule_test:
+      - eval_time: 55s
+        alertname: DeadLetterProduced
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: DeadLetterProduced
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              error_class: PoisonPayload
+              instance: settlement-worker:8000
+              job: settlement-worker
+            exp_annotations:
+              summary: "a record was dead-lettered"
+              description: "settlement-worker:8000 dead-lettered a PoisonPayload record to ledger.payments.dlq.v1; its payment stays AUTHORIZED until it is replayed (D-111, D-125)."
+      - eval_time: 6m5s
+        alertname: DeadLetterProduced
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: DeadLetterProduced
+        exp_alerts: []
+      - eval_time: 8m30s
+        alertname: DeadLetterProduced
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              error_class: PoisonPayload
+              instance: settlement-worker:8000
+              job: settlement-worker
+            exp_annotations:
+              summary: "a record was dead-lettered"
+              description: "settlement-worker:8000 dead-lettered a PoisonPayload record to ledger.payments.dlq.v1; its payment stays AUTHORIZED until it is replayed (D-111, D-125)."
+
+  # --- deadlocks: the API's eager counter goes 0 -> 1 at 155 s; the worker's retry counter for 40P01 appears at 60 s.
+  # A 40001 retry (serialization failure) and a retry without a SQLSTATE are not deadlocks. ---
+  - name: deadlock fires on the API counter and on a worker 40P01 retry, not on other retries
+    interval: 5s
+    input_series:
+      - series: 'ledger_db_deadlocks_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api"}'
+        values: '0x30 1x60'
+      - series: 'settlement_retries_total{error_class="DeadlockDetected", instance="settlement-worker:8000", job="settlement-worker", sqlstate="40P01"}'
+        values: '_x12 1x80'
+      - series: 'settlement_retries_total{error_class="SerializationFailure", instance="settlement-worker:8000", job="settlement-worker", sqlstate="40001"}'
+        values: '_x12 1+1x80'
+      - series: 'settlement_retries_total{error_class="ProcessorTimeout", instance="settlement-worker:8000", job="settlement-worker", sqlstate=""}'
+        values: '_x12 1+1x80'
+    alert_rule_test:
+      - eval_time: 55s
+        alertname: DeadlockDetected
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: DeadlockDetected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              error_class: DeadlockDetected
+              instance: settlement-worker:8000
+              job: settlement-worker
+              sqlstate: 40P01
+            exp_annotations:
+              summary: "a database deadlock (40P01)"
+              description: "settlement-worker:8000 hit a 40P01. It was handled (the API returns 500, the worker retries), but a deadlock points at a lock-order bug (invariant 4, D-050)."
+      - eval_time: 160s
+        alertname: DeadlockDetected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              error_class: DeadlockDetected
+              instance: settlement-worker:8000
+              job: settlement-worker
+              sqlstate: 40P01
+            exp_annotations:
+              summary: "a database deadlock (40P01)"
+              description: "settlement-worker:8000 hit a 40P01. It was handled (the API returns 500, the worker retries), but a deadlock points at a lock-order bug (invariant 4, D-050)."
+          - exp_labels:
+              severity: warning
+              application: ledger-api
+              instance: ledger-api:8081
+              job: ledger-api
+            exp_annotations:
+              summary: "a database deadlock (40P01)"
+              description: "ledger-api:8081 hit a 40P01. It was handled (the API returns 500, the worker retries), but a deadlock points at a lock-order bug (invariant 4, D-050)."
+      # 7m40s: the 40P01 series is over 5 m old and unchanged; the API counter's 0 -> 1 at 155 s left the 5 m window at 7m35s.
+      - eval_time: 7m40s
+        alertname: DeadlockDetected
+        exp_alerts: []
+
+  # --- reconciliation (fresh = last completed run newer than 2 x max(lease TTL, interval) = 120 s here) ---
+  # One worker completing a run every 60 s. Its drift gauges show account drift at 60-115 s, a non-zero global sum at
+  # 120-175 s and ESCROW drift at 180-235 s.
+  - name: drift from a fresh run fires on each drift gauge
+    interval: 5s
+    input_series:
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x11 60x11 120x11 180x11 240x11'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_drift_accounts{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x11 1x11 0x35'
+      - series: 'ledger_entries_global_sum{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x23 0.01x11 0x23'
+      - series: 'ledger_escrow_drift_amount{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x35 -5x11 0x11'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: LedgerDrift
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: LedgerDrift
+        exp_alerts: &drift_w1
+          - exp_labels:
+              severity: critical
+              instance: settlement-worker:8000
+              job: settlement-worker
+            exp_annotations:
+              summary: "the ledger has drifted"
+              description: "The last reconciliation run on settlement-worker:8000 found drift (an account's balance, the global entries sum or ESCROW against AUTHORIZED payments). Drift alerts at its first non-zero value (D-170)."
+      - eval_time: 150s
+        alertname: LedgerDrift
+        exp_alerts: *drift_w1
+      - eval_time: 210s
+        alertname: LedgerDrift
+        exp_alerts: *drift_w1
+      - eval_time: 270s
+        alertname: LedgerDrift
+        exp_alerts: []
+
+  # settlement-worker-2 last completed a run 1000 s before the test starts (it lost the lease or stopped running) and
+  # still exposes that run's drift; settlement-worker is fresh and clean. Stale drift doesn't fire.
+  - name: drift from a stale instance doesn't fire
+    interval: 5s
+    input_series:
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x11 60x11 120x11 180x11 240x11'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_drift_accounts{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x59'
+      - series: 'ledger_entries_global_sum{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x59'
+      - series: 'ledger_escrow_drift_amount{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x59'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '-1000x59'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_drift_accounts{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '2x59'
+      - series: 'ledger_entries_global_sum{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '0.01x59'
+      - series: 'ledger_escrow_drift_amount{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '-5x59'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: LedgerDrift
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: LedgerDrift
+        exp_alerts: []
+
+  # Cluster-wide: the lease holder completes runs every 60 s, the other worker never does. The newest run counts.
+  - name: reconciliation by the lease holder only doesn't fire
+    interval: 5s
+    input_series:
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x11 60x11 120x11 180x11 240x11 300x11 360x11 420x11 480x11 540x11 600x11'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x131'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x131'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '0x131'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '60x131'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '60x131'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ReconciliationStale
+        exp_alerts: []
+
+  # Neither worker completes a run after 0 s. Threshold 3 x max(60, 60) = 180 s: true from 185 s, firing at 245 s.
+  - name: no reconciliation run anywhere fires
+    interval: 5s
+    input_series:
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x60'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x60'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x60'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '0x60'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '60x60'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '60x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ReconciliationStale
+        exp_alerts: []
+      - eval_time: 4m10s
+        alertname: ReconciliationStale
+        exp_alerts: &recon_stale
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "no reconciliation run is completing"
+              description: "Either no worker has reconciliation enabled (absent() also fires while the worker is down, alongside SettlementWorkerDown) or no run has completed in 3 x max(lease TTL, interval) (D-165)."
+
+  # A worker restarted at 600 s: its gauges reset, so last-completed is 0 until its first run. Its first attempt is
+  # skipped (the old process's lease is still held), so the first run completes at 690 s. The wait counts from the
+  # process start (600 s), not from 0.
+  - name: a restarted worker before its first run doesn't fire
+    interval: 5s
+    input_series:
+      - series: 'process_start_time_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '-1000x119 600x80'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x11 60x11 120x11 180x11 240x11 300x11 360x11 420x11 480x11 540x11 0x17 690x62'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x200'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x200'
+    alert_rule_test:
+      - eval_time: 685s
+        alertname: ReconciliationStale
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ReconciliationStale
+        exp_alerts: []
+
+  # The same restart, but no run ever completes: 180 s after the start (785 s) it goes pending, firing at 845 s.
+  - name: a restarted worker that never completes a run fires
+    interval: 5s
+    input_series:
+      - series: 'process_start_time_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '-1000x119 600x80'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x11 60x11 120x11 180x11 240x11 300x11 360x11 420x11 480x11 540x11 0x80'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x200'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x200'
+    alert_rule_test:
+      - eval_time: 840s
+        alertname: ReconciliationStale
+        exp_alerts: []
+      - eval_time: 850s
+        alertname: ReconciliationStale
+        exp_alerts: *recon_stale
+
+  # Lease TTL 120 s over a 60 s interval: threshold 3 x 120 = 360 s, so 5 m without a run is still fine.
+  - name: a lease TTL above the interval sets the staleness threshold
+    interval: 5s
+    input_series:
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x100'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x100'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '120x100'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ReconciliationStale
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: ReconciliationStale
+        exp_alerts: []
+      - eval_time: 7m10s
+        alertname: ReconciliationStale
+        exp_alerts: *recon_stale
+
+  # A worker with reconciliation disabled exposes none of the reconciliation gauges.
+  - name: reconciliation disabled everywhere fires
+    interval: 5s
+    input_series:
+      - series: 'up{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 55s
+        alertname: ReconciliationStale
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: ReconciliationStale
+        exp_alerts: *recon_stale
+
+  # settlement-worker runs every 60 s and reports the oldest AUTHORIZED age: 100 s, then exactly 300 s (not over),
+  # then 400 s. settlement-worker-2's last run was 1000 s before the test and reported 5000 s: stale, ignored.
+  - name: oldest AUTHORIZED payment over 300 s fires from a fresh run only
+    interval: 5s
+    input_series:
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '0x11 60x11 120x11 180x11 240x11'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_oldest_authorized_payment_age_seconds{instance="settlement-worker:8000", job="settlement-worker"}'
+        values: '100x23 300x11 400x23'
+      - series: 'ledger_reconciliation_last_completed_timestamp_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '-1000x59'
+      - series: 'ledger_reconciliation_interval_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_reconciliation_lease_ttl_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '60x59'
+      - series: 'ledger_oldest_authorized_payment_age_seconds{instance="settlement-worker-2:8000", job="settlement-worker"}'
+        values: '5000x59'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: OldestAuthorizedPaymentAge
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: OldestAuthorizedPaymentAge
+        exp_alerts: []
+      - eval_time: 200s
+        alertname: OldestAuthorizedPaymentAge
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: settlement-worker:8000
+              job: settlement-worker
+            exp_annotations:
+              summary: "a payment has been AUTHORIZED for over 5 minutes"
+              description: "The oldest AUTHORIZED payment seen by settlement-worker:8000's last reconciliation run is over 300 s old; its money is held in ESCROW (D-165)."
+
+  # --- balance cache invalidation: failed / (sent + failed) over 5 m, above 0.5 for 1 m ---
+  # Worker: 1 sent and 3 failed per step (0.75); API: 3 sent and 2 failed (0.4).
+  - name: worker invalidations mostly failing fire; the API's 0.4 doesn't
+    interval: 5s
+    input_series:
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="sent"}'
+        values: '0+1x60'
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="failed"}'
+        values: '0+3x60'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="sent"}'
+        values: '0+3x60'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="failed"}'
+        values: '0+2x60'
+    alert_rule_test:
+      - eval_time: 55s
+        alertname: BalanceInvalidationFailingWorker
+        exp_alerts: []
+      - eval_time: 70s
+        alertname: BalanceInvalidationFailingWorker
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: settlement-worker:8000
+              job: settlement-worker
+            exp_annotations:
+              summary: "most of the worker's balance invalidations are failing"
+              description: "Over half of settlement-worker:8000's balance invalidations failed in the last 5 m; balances are stale up to the cache TTL (D-142, D-152)."
+      - eval_time: 4m
+        alertname: BalanceInvalidationFailingApi
+        exp_alerts: []
+
+  # Swapped: the API at 0.75 fires, the worker at 0.4 doesn't.
+  - name: API invalidations mostly failing fire; the worker's 0.4 doesn't
+    interval: 5s
+    input_series:
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="sent"}'
+        values: '0+3x60'
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="failed"}'
+        values: '0+2x60'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="sent"}'
+        values: '0+1x60'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="failed"}'
+        values: '0+3x60'
+    alert_rule_test:
+      - eval_time: 55s
+        alertname: BalanceInvalidationFailingApi
+        exp_alerts: []
+      - eval_time: 70s
+        alertname: BalanceInvalidationFailingApi
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: ledger-api:8081
+              job: ledger-api
+            exp_annotations:
+              summary: "most of the API's balance invalidations are failing"
+              description: "Over half of ledger-api:8081's balance invalidations failed in the last 5 m; balances are stale up to the cache TTL (D-142, D-147)."
+      - eval_time: 4m
+        alertname: BalanceInvalidationFailingWorker
+        exp_alerts: []
+
+  # No invalidations at all (both counters flat): 0 / 0 is NaN and never fires. A worker whose failed series doesn't
+  # exist yet (created on first failure) has no ratio either.
+  - name: 0/0 invalidation ratio doesn't fire
+    interval: 5s
+    input_series:
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="sent"}'
+        values: '10x60'
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="failed"}'
+        values: '2x60'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="sent"}'
+        values: '10x60'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="failed"}'
+        values: '2x60'
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker-2:8000", job="settlement-worker", result="sent"}'
+        values: '0+5x60'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BalanceInvalidationFailingWorker
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: BalanceInvalidationFailingApi
+        exp_alerts: []
