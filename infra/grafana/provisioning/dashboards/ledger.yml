@@ -1,0 +1,12 @@
+# Dashboards are committed JSON files (T12), never UI edits (D-168).
+apiVersion: 1
+
+providers:
+  - name: ledger
+    orgId: 1
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards
