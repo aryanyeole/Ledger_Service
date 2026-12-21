@@ -44,6 +44,7 @@
 | BUG-025 | 2026-12-21 10:54 | M6 | test_reconciliation_lock.py's Redis-back spacing check counts a fail-open run | none (component: settlement-worker tests) | fixed | c59f294 (PR #105) |
 | BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | fixed | 8370917 (PR #106) |
 | BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | fixed | 1e31def (PR #107) |
+| BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
 
 ---
 
@@ -1412,4 +1413,62 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   In the 12:23 module run without the delay, case (3) passed with `seenAt` 1974 ms after `runAt`, `taskkillMs=4030` and `pttlMs=3568`. That is about 6 s from the run to the read, which would have failed at the 3 s lease.
 - **Decision Log impact:** none.
 - **Summary (one sentence):** At the 3 s lease, case (3) gave the hard kill only about 1.4 s, and a slow `taskkill /F /T` exceeded it; the case now runs its workers with a 10 s lease and records the kill's timing.
+- **Notes:**
+
+### BUG-028 — test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound
+
+- **Found:** 2026-12-21 12:23 · M6 · BUG-027's fix (`m6/t8d-bug-027-lock-case-3-margin`, uncommitted case (3) changes; case (4) and `_clean` are as on `main` at `eafbf51`)
+- **Status:** fixed
+- **Component:** settlement-worker tests (`tests/reconciliation/test_reconciliation_lock.py`, case (4), via `_clean`)
+- **Property / invariant touched:** none of 1–7.
+- **Symptom:** `test_with_redis_stopped_every_worker_runs_then_spacing_returns` passed all its own assertions and then failed in `_clean`:
+  ```
+  E               AssertionError: reconciliation_failed:
+  ...
+  E               assert [{'run_id': 6...': None, ...}] == []
+  E                 Left contains 2 more items, first extra item: {'run_id': 6, 'error_class': 'Transient', 'error': 'TimeoutError: ', 'correlation_id': None, ...}
+
+  tests\reconciliation\test_reconciliation_lock.py:192: AssertionError
+  ```
+  Captured: `RECONCILE_LOCK redis-down windowS=4.0 perWorker(index, realAttempts, bypassed, runs)=[(0, 3, 12, 15), (1, 3, 12, 15), (2, 3, 12, 15)]`, `RECONCILE_LOCK redis-back gapsMs=[3143, 3017] failOpen=[(2, 75, 'redis.exceptions.TimeoutError'), (1, 77, 'redis.exceptions.TimeoutError'), (0, 81, 'redis.exceptions.TimeoutError'), ...]`.
+  From the workers' logs:
+  - Only worker 0 had run before Redis was stopped (run 1, 19:22:38.707Z). Workers 1 and 2 had skipped, so neither had opened its reconciler's Postgres connection yet.
+  - With Redis stopped, each failed open and then logged `reconciliation_failed` `Transient` `TimeoutError: ` about 1.0–1.2 s later:
+    - worker 2: run 4, lock unavailable at 19:22:40.020Z, failed at 41.034Z; run 5, unavailable at 41.361Z, failed at 42.434Z.
+    - worker 1: run 6, unavailable at 40.067Z, failed at 41.261Z; run 7, unavailable at 41.876Z, failed at 42.879Z.
+  - Their next runs completed: worker 2's run 6 in 751 ms, worker 1's run 8 in 626 ms, connect included.
+  - The reconciler's connect is bounded by `WORKER_DB_COMMAND_TIMEOUT_MS` (1000 here, `Reconciler.connect`), and an expired connect raises a bare `TimeoutError`.
+  - The machine was heavily loaded: in the same run, case (3)'s `taskkill /F /T` took 4030 ms, and it saw the holder's run 1974 ms after the run completed.
+- **How detected:** local run for BUG-027's fix on Windows (12th Gen i5-1240P): `pytest tests/unit tests/reconciliation/test_reconciliation_lock.py`, 1 failed, 500 passed in 142.52 s. Case (4) passed in BUG-025's, BUG-026's and BUG-027's earlier runs today, and on CI for #105 and #106.
+- **Reproduction:** not yet attempted. Expected: make a worker's first reconciler connect exceed 1000 ms while Redis is stopped (for example, workers that have only skipped before the stop, on a loaded machine).
+  Done 2026-12-21 12:49: pausing Postgres just before Redis is stopped, and unpausing it 1.6 s after, makes the not-yet-connected workers' first connect time out. A first attempt that paused Postgres only after the stop didn't reproduce it (12:47): every worker had already connected, within about 200 ms of the stop.
+- **Time to diagnose:** about 10 minutes, from the workers' `.out.jsonl` logs (`pytest-287/reconciliation-lock0`) and `reconcile.py`.
+- **Root cause (confirmed by the regression test):**
+  - Case (4) waits for "a first run" by any worker before it stops Redis. The other workers have only skipped, so their first Postgres connect happens during the outage, where every worker fails open and runs.
+  - A connect over the 1 s bound is a `Transient` `reconciliation_failed`, which is designed behaviour (D-114: a failed run never affects the consumer). But `_clean` asserts there are none.
+  - On a loaded machine the first connect took over 1 s, twice per worker.
+- **Why it wasn't caught earlier:** a local connect normally takes well under 1 s. It took a run loaded enough that a `taskkill` took 4 s.
+- **Fix:** case (4) reports, without failing on them, the `reconciliation_failed` events that meet every condition below; they appear in a `firstConnectFailures` output line (`_first_connect_failures`).
+  - `error_class` is `Transient`;
+  - from a worker that hadn't connected: the event comes before the worker's first completed run, so it completed none before Redis stopped;
+  - inside the outage window (from just before the stop to the restart), or on that worker's first run after Redis returned.
+
+  Any other class, any failure outside that window, any failure from a worker that had already completed a run, and any drift still fail. `_clean` takes the allowed `(worker, run_id)` set, and every other case passes none. Commit `b7d3201` on `m6/t8e-bug-028-lock-case-4-connect` · PR #108.
+- **Regression test:** `test_with_redis_stopped_every_worker_runs_then_spacing_returns`, case (4), with a test-only Postgres pause (`docker` SDK `pause()`, D-129). Postgres is paused just before Redis stops and unpaused 1.6 s after the stop. The pause is applied and reverted by `mutate.py` (file restored byte-identical each time).
+  Red (2026-12-21 12:49): main's case (4). Workers 1 and 2 had not run before the stop and each failed once (`Transient`, `TimeoutError: `) before its first completed run; worker 0, which had run, didn't fail:
+  ```
+  E               AssertionError: reconciliation_failed:
+  E               assert [{'run_id': 7...': None, ...}] == []
+  E                 Left contains one more item: {'run_id': 7, 'error_class': 'Transient', 'error': 'TimeoutError: ', 'correlation_id': None, ...}
+  tests\reconciliation\test_reconciliation_lock.py:192: AssertionError
+  1 failed in 74.71s
+  ```
+  Green (2026-12-21 12:51): the fixed case (4), with the same pause:
+  ```
+  RECONCILE_LOCK redis-down windowS=5.6 perWorker(index, realAttempts, bypassed, runs)=[(0, 3, 12, 16), (1, 4, 12, 16), (2, 4, 12, 16)]
+  RECONCILE_LOCK redis-down firstConnectFailures(worker, runId, error, at)=[(1, 3, 'TimeoutError: ', '2026-12-21T19:50:38.734685+00:00'), (2, 3, 'TimeoutError: ', '2026-12-21T19:50:38.883526+00:00')]
+  1 passed in 47.93s
+  ```
+- **Decision Log impact:** none.
+- **Summary (one sentence):** Case (4) failed on a designed Transient failure, the first Postgres connect timing out for a worker that hadn't connected before Redis stopped; it now reports such failures and still fails on any other.
 - **Notes:**
