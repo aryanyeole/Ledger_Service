@@ -23,6 +23,11 @@ that run_id. A lease SET that times out (the 300 ms bound; seen on a loaded mach
 claims. Cases (1)-(3) assert exclusivity over lease-holding runs only. The lower bound on their spacing stays exact even
 when a timed-out SET executed late on the server: that late SET holds the key, so every other worker's attempt is
 "held" until its server-side PX ends, and the lease-holding runs stay a PX apart.
+
+Failures: every case ends with no reconciliation_failed, processing_failed or drift_detected. Case (4) has one
+exception: a worker that hadn't connected before Redis stopped may log Transient reconciliation_failed events, inside
+the outage or on its first run after Redis returned, before its first completed run. Those first-connect timeouts are
+reported, not failed on (BUG-028).
 """
 
 import contextlib
@@ -186,10 +191,40 @@ def _stop_all(workers) -> None:
             assert worker.stop() == 0, worker.diagnostics()
 
 
-def _clean(workers) -> None:
-    for worker in workers:
+def _clean(workers, allowed: frozenset[tuple[int, int]] = frozenset()) -> None:
+    """No reconciliation_failed, processing_failed or drift_detected from any worker. The only exceptions are the
+    reconciliation_failed events listed in allowed as (worker index, run_id); only case (4) passes any (BUG-028)."""
+    for index, worker in enumerate(workers):
         for name in ("reconciliation_failed", "processing_failed", "drift_detected"):
-            assert worker.events(name) == [], f"{name}:\n{worker.diagnostics()}"
+            found = worker.events(name)
+            if name == "reconciliation_failed":
+                found = [e for e in found if (index, e["run_id"]) not in allowed]
+            assert found == [], f"{name}:\n{worker.diagnostics()}"
+
+
+def _first_connect_failures(workers, stopping_at: datetime, ended_at: datetime) -> list[tuple[int, int, str, str]]:
+    """(worker, run_id, error, timestamp) for each reconciliation_failed that case (4) reports instead of failing on
+    (BUG-028). A worker that had not completed a run before Redis stopped makes its first Postgres connect while every
+    worker fails open, and on a loaded machine that connect can exceed its bound (WORKER_DB_COMMAND_TIMEOUT_MS). The
+    result is a Transient reconciliation_failed, designed behaviour (D-114). An event is listed only if:
+    - its error_class is Transient;
+    - it comes before that worker's first completed run, so the worker hadn't connected (nor completed a run before
+      Redis stopped);
+    - it falls inside the outage window, or is that worker's first run after Redis returned."""
+    out = []
+    for index, worker in enumerate(workers):
+        completed = [cache_kit.timestamp(e) for e in worker.events("reconciliation_completed")]
+        first_completed = min(completed, default=None)
+        if first_completed is not None and first_completed < stopping_at:
+            continue
+        executed = worker.events("reconciliation_completed") + worker.events("reconciliation_failed")
+        first_after = min((e["run_id"] for e in executed if cache_kit.timestamp(e) > ended_at), default=None)
+        for event in worker.events("reconciliation_failed"):
+            at = cache_kit.timestamp(event)
+            if (event["error_class"] == "Transient" and (first_completed is None or at < first_completed)
+                    and (stopping_at <= at <= ended_at or event["run_id"] == first_after)):
+                out.append((index, event["run_id"], event["error"], at.isoformat()))
+    return out
 
 
 def _kill_hard(worker) -> tuple[set[int], datetime, float]:
@@ -341,6 +376,7 @@ def test_with_redis_stopped_every_worker_runs_then_spacing_returns(lock_rs):
     with contextlib.ExitStack() as stack:
         workers = _start_workers(rs, "redis-down", stack)
         _wait(lambda: _events(workers, "reconciliation_completed"), 60, "a first run", workers)
+        stopping_at = _now()
         container.stop(timeout=0)
         stopped_at = _now()
         try:
@@ -398,4 +434,8 @@ def test_with_redis_stopped_every_worker_runs_then_spacing_returns(lock_rs):
         assert any(cls is not None for _i, _run_id, cls in fail_open), ("the pause made no lease SET time out", fail_open)
         assert min(gaps) >= TTL_MS - EPSILON_MS, gaps
         _stop_all(workers)
-    _clean(workers)
+    # Only a worker that hadn't connected yet may fail, and only Transient, inside the outage or on its first run after
+    # Redis returned (BUG-028). Those failures are reported here; anything else still fails _clean.
+    first_connect = _first_connect_failures(workers, stopping_at, ended_at)
+    print(f"RECONCILE_LOCK redis-down firstConnectFailures(worker, runId, error, at)={first_connect}")
+    _clean(workers, frozenset((index, run_id) for index, run_id, _error, _at in first_connect))
