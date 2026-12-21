@@ -43,7 +43,7 @@
 | BUG-024 | 2026-12-07 21:00 | M6 | RedisOutageTest.flushed expects a cache miss while the gateway may still be bypassing Redis | none (component: ledger-api tests) | fixed | 24541db (PR #100) |
 | BUG-025 | 2026-12-21 10:54 | M6 | test_reconciliation_lock.py's Redis-back spacing check counts a fail-open run | none (component: settlement-worker tests) | fixed | c59f294 (PR #105) |
 | BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | fixed | 8370917 (PR #106) |
-| BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | fixed | 1e31def |
+| BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | fixed | 1e31def (PR #107) |
 
 ---
 
@@ -1395,7 +1395,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Time to diagnose:** about 10 minutes, from the workers' `.out.jsonl` logs (`pytest-284/reconciliation-lock0`).
 - **Root cause (confirmed by the regression test):** BUG-026's fix made a late kill fail with a clear message instead of an empty window, but case (3) still needs the holder to die within its lease's remaining time: about 3 s minus the run, minus `MIN_PTTL_MS` (1500 ms), so roughly 1.4 s at TTL 3000. On this machine the holder outlived its run by 3.43 s.
 - **Why it wasn't caught earlier:** BUG-026's local runs and #106's CI run killed the holder in well under a second. This run's kill (or its detection) took about 3.4 s, as in BUG-026's original failure.
-- **Fix:** case (3)'s workers run with `RECONCILE_LOCK_TTL_MS=10000` (`DEAD_HOLDER_TTL_MS`), leaving about 8.4 s for noticing the run and the kill. That still satisfies D-144's bound with this module's DB settings (≥ 2 × 1000 + 1000 = 3000 ms). `_kill_hard` returns when the kill was issued and how long the kill call took. Case (3)'s output line and its holder and PTTL failure messages carry `runAt`, `seenAt`, `killIssuedAt`, `taskkillMs` (`sigkillMs` off Windows), `exitedAt`, `readAt` and `pttlMs`. Commit `1e31def` on `m6/t8d-bug-027-lock-case-3-margin`.
+- **Fix:** case (3)'s workers run with `RECONCILE_LOCK_TTL_MS=10000` (`DEAD_HOLDER_TTL_MS`), leaving about 8.4 s for noticing the run and the kill. That still satisfies D-144's bound with this module's DB settings (≥ 2 × 1000 + 1000 = 3000 ms). `_kill_hard` returns when the kill was issued and how long the kill call took. Case (3)'s output line and its holder and PTTL failure messages carry `runAt`, `seenAt`, `killIssuedAt`, `taskkillMs` (`sigkillMs` off Windows), `exitedAt`, `readAt` and `pttlMs`. Commit `1e31def` on `m6/t8d-bug-027-lock-case-3-margin` · PR #107.
 - **Regression test:** `test_a_dead_holders_lease_blocks_until_it_expires`, case (3), with a test-only 1.6 s delay before the kill, applied and reverted by `mutate.py` (file restored byte-identical each time).
   Red (2026-12-21 12:18): main's case (3), at the 3 s lease:
   ```
