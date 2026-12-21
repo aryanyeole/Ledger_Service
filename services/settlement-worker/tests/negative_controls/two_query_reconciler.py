@@ -7,7 +7,7 @@ rule): it only reads, as settlement_worker, in one READ ONLY transaction.
 It differs from main's reconciler (settlement_worker.reconcile) only in query shape. Main reads
 everything in one statement, so one snapshot. This reads balances in statement 1 and everything else
 in statement 2: per-account entry sums and last entry id, the global sum and max transaction id, the
-AUTHORIZED sum and now(). The rows are merged by id into main's row shape and judged by main's own
+AUTHORIZED sum, the oldest AUTHORIZED created_at and its age (D-165) and now(). The rows are merged by id into main's row shape and judged by main's own
 evaluate(). Under READ COMMITTED each statement takes its own snapshot, so a transfer committed
 between them shows as drift on both of its accounts; under REPEATABLE READ both statements share
 the transaction's snapshot and it can't.
@@ -31,12 +31,12 @@ WITH per_account AS (
   LEFT JOIN entries e ON e.account_id = a.id
   GROUP BY a.id
 ), authorized AS (
-  SELECT COALESCE(SUM(amount), 0) AS authorized_sum FROM payments WHERE status = 'AUTHORIZED'
+  SELECT COALESCE(SUM(amount), 0) AS authorized_sum, MIN(created_at) AS oldest_authorized_created_at FROM payments WHERE status = 'AUTHORIZED'
 )
 SELECT p.id, p.entry_sum, p.last_entry_id,
        SUM(p.entry_sum)           OVER () AS global_sum,
        MAX(p.last_transaction_id) OVER () AS max_transaction_id,
-       au.authorized_sum, now() AS as_of
+       au.authorized_sum, au.oldest_authorized_created_at, CASE WHEN au.oldest_authorized_created_at IS NOT NULL THEN GREATEST(0, (extract(epoch FROM now() - au.oldest_authorized_created_at) * 1000000)::bigint) END AS oldest_authorized_age_us, now() AS as_of
 FROM per_account p CROSS JOIN authorized au
 ORDER BY p.id
 """

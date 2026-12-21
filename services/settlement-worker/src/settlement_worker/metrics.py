@@ -2,7 +2,7 @@
 
 prometheus_client's own HTTP server, on its default registry, in a daemon thread. Application
 metrics are module-level collectors on that registry: RETRIES (D-108), DEAD_LETTERS (D-111),
-RECONCILE (D-116), BALANCE_INVALIDATIONS (D-152), HISTOGRAMS (D-162, D-163, D-182). The host and port reported are
+RECONCILE (D-116, D-165), BALANCE_INVALIDATIONS (D-152), HISTOGRAMS (D-162, D-163, D-182). The host and port reported are
 the ones the server actually bound (server_address), so port 0 works. Any OSError while binding, an unresolvable host
 included, is a MetricsBindError: the worker treats it as invalid configuration (exit 2).
 
@@ -58,10 +58,40 @@ class ReconcileMetrics:
         self.last_completed = Gauge(
             "ledger_reconciliation_last_completed_timestamp_seconds", "When the last run completed", registry=registry
         )
+        # D-165: like the gauges above, it exists (at 0) on a worker with reconciliation off.
+        self.oldest_authorized_age = Gauge(
+            "ledger_oldest_authorized_payment_age_seconds",
+            "as_of - the oldest AUTHORIZED payment's created_at, on the DB clock; 0 when none (D-165)",
+            registry=registry,
+        )
+        self._registry = registry
         self._series: set[int] = set()
 
-    def completed(self, drifts: Mapping[int, Decimal], global_sum: Decimal, escrow_drift: Decimal, result: str) -> None:
-        """A completed run: drifts maps each drifted account to balance - SUM(entries)."""
+    def configured(self, interval_ms: int, lease_ttl_ms: int | None) -> None:
+        """The reconciliation's configuration as gauges (D-165). Called once, at startup, before the metrics server
+        starts, and only when reconciliation is enabled: an unlabelled gauge is exported from the moment it's
+        registered, so on a worker with reconciliation off neither exists and absent() means "not enabled".
+        lease_ttl_ms is None when the lease is off (no REDIS_URL, D-144): 0."""
+        Gauge(
+            "ledger_reconciliation_interval_seconds", "RECONCILE_INTERVAL_MS, in seconds (D-165)",
+            registry=self._registry,
+        ).set(interval_ms / MILLIS_PER_SECOND)
+        Gauge(
+            "ledger_reconciliation_lease_ttl_seconds",
+            "RECONCILE_LOCK_TTL_MS in seconds while the lease is active, else 0 (D-144, D-165)",
+            registry=self._registry,
+        ).set(lease_ttl_ms / MILLIS_PER_SECOND if lease_ttl_ms is not None else 0)
+
+    def completed(
+        self,
+        drifts: Mapping[int, Decimal],
+        global_sum: Decimal,
+        escrow_drift: Decimal,
+        result: str,
+        oldest_authorized_age_us: int | None,
+    ) -> None:
+        """A completed run: drifts maps each drifted account to balance - SUM(entries); oldest_authorized_age_us is
+        None when no payment is AUTHORIZED (the gauge is then 0)."""
         for account_id, drift in drifts.items():
             self.drift_amount.labels(account_id=str(account_id)).set(drift)
             self._series.add(account_id)
@@ -70,6 +100,11 @@ class ReconcileMetrics:
         self.drift_accounts.set(len(drifts))
         self.global_sum.set(global_sum)
         self.escrow_drift.set(escrow_drift)
+        if oldest_authorized_age_us is not None:
+            # SNAPSHOT_SQL already clamps at 0 (D-165); clamped here too, so a negative value never becomes a gauge.
+            self.oldest_authorized_age.set(max(0, oldest_authorized_age_us) / MICROS_PER_SECOND)
+        else:
+            self.oldest_authorized_age.set(0)
         self.runs.labels(result=result).inc()
         self.last_completed.set_to_current_time()
 
@@ -77,9 +112,13 @@ class ReconcileMetrics:
         self.runs.labels(result="error").inc()
 
     def skipped(self) -> None:
-        """A tick skipped because another instance holds the lease (D-144, D-116 amended)."""
+        """A tick skipped because another instance holds the lease (D-144, D-116 amended); every gauge keeps its
+        value (D-165)."""
         self.runs.labels(result="skipped").inc()
 
+
+MILLIS_PER_SECOND = 1_000
+MICROS_PER_SECOND = 1_000_000
 
 RECONCILE = ReconcileMetrics()
 
@@ -99,7 +138,6 @@ LOCK_OUTCOMES = (ACQUIRED, TIMEOUT)
 TERMINAL_OUTCOMES = ("settled", "released")
 
 NANOS_PER_SECOND = 1_000_000_000
-MICROS_PER_SECOND = 1_000_000
 
 
 class WorkerHistograms:

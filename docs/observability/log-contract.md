@@ -47,6 +47,7 @@ Registered in `services/settlement-worker/src/settlement_worker/events.py`; `emi
 |---|---|---|---|
 | `processor_called`, `payment_settled`, `payment_released`, `duplicate_skipped`, `payment_not_authorized` | info | their own, plus `topic`, `partition`, `offset` | The coordinates are the consumed record's. The same three values on an `outbox_published` line name the relay's send of that copy |
 | `drift_detected` | error | its own, plus `run_id` | `run_id` is the same on the run's `reconciliation_completed`. It counts per process |
+| `reconciliation_completed` | info | its own, plus `oldest_authorized_created_at` | The oldest AUTHORIZED payment's `created_at` in the run's snapshot, in the D-097 format; null when no payment is AUTHORIZED (D-165) |
 | `reconciliation_lock_unavailable` | warning | `run_id`, `exception_class` | `exception_class` is null when the 1 s bypass skipped the attempt: no Redis call was made, so there is no exception |
 | `worker_crashed` | critical | `exception_class`, `error`, `stack_trace` | The last event before exit 1 (a library can still log after it), when an exception other than `SystemExit` gets out of the worker (Ctrl+C included). `error` is one line, at most 1 KiB. The traceback is only in `stack_trace`, not on stderr |
 | `version_unknown` | warning | `reason` | Once, just before `worker_started`, when `GIT_SHA` is `unset` or `invalid`. A refused start doesn't write it: its only line is `config_invalid`, with version `"unknown"` |

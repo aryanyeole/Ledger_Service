@@ -10,6 +10,7 @@ skipping. (2) spacing: consecutive runs' as_of (the DB clock) are a lease period
 never far more (someone always picks the lease up). (3) a dead holder: its lease still blocks the survivors until it
 expires, then a survivor runs. (4) Redis stopped: every worker runs (fail open), with the 1 s bypass between real
 attempts; after Redis returns, runs are spaced again. The config bound (5) is T12's test_an_invalid_lock_ttl_exits_2.
+(6) the configuration gauges (D-165) equal the environment while the lease is active.
 
 Clocks: spacing uses as_of (the DB's clock); windows use the workers' own log timestamps (the host's clock), compared
 only with host time, never with as_of.
@@ -30,10 +31,11 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import docker
 
-from support import cache_kit
+from support import cache_kit, exposition
 from support.failure_kit import fresh_group
 from support.worker_process import start_worker
 
@@ -324,3 +326,27 @@ def test_with_redis_stopped_every_worker_runs_then_spacing_returns(lock_rs):
         assert min(gaps) >= TTL_MS - EPSILON_MS, gaps
         _stop_all(workers)
     _clean(workers)
+
+
+# (6)
+def test_config_gauges_equal_the_environment_with_the_lease_on(lock_rs):
+    rs = lock_rs
+    _del_lease(rs)
+    with contextlib.ExitStack() as stack:
+        group = fresh_group(rs, f"lock-config-{uuid.uuid4().hex[:6]}")
+        worker = stack.enter_context(
+            start_worker(
+                database=rs.database,
+                bootstrap_servers=rs.kafka.bootstrap_servers,
+                group=group,
+                log_dir=rs.log_dir,
+                extra_env={"REDIS_URL": rs.redis.url, **ENV},
+            )
+        )
+        started = worker.wait_for("worker_started")
+        assert (started["reconcile_lease"], started["reconcile_lock_ttl_ms"]) == ("on", TTL_MS), worker.diagnostics()
+        samples = exposition.scrape(worker.metrics_port())
+        assert exposition.value(samples, "ledger_reconciliation_interval_seconds") == Decimal(INTERVAL_MS) / 1000
+        assert exposition.value(samples, "ledger_reconciliation_lease_ttl_seconds") == Decimal(TTL_MS) / 1000
+        _stop_all([worker])
+    _clean([worker])

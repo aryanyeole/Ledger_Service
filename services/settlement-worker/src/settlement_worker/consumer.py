@@ -628,6 +628,12 @@ async def run(config: Config, stop: asyncio.Event, stop_reason: dict) -> int:
                 events.emit(log, events.WORKER_STOPPED, level="error", reason=reason, correlation_id=None)
                 return EXIT_PROCESSING_ERROR
 
+        # The reconciliation's configuration gauges (D-165): before the server serves, and only when reconciliation
+        # is enabled, so absent() means "not enabled".
+        if config.reconcile_interval_ms is not None:
+            metrics.RECONCILE.configured(
+                config.reconcile_interval_ms, config.reconcile_lock_ttl_ms if config.reconcile_lease else None
+            )
         try:
             server = metrics.start(config.metrics_host, config.metrics_port)
         except metrics.MetricsBindError as ex:
