@@ -43,6 +43,7 @@
 | BUG-024 | 2026-12-07 21:00 | M6 | RedisOutageTest.flushed expects a cache miss while the gateway may still be bypassing Redis | none (component: ledger-api tests) | fixed | 24541db (PR #100) |
 | BUG-025 | 2026-12-21 10:54 | M6 | test_reconciliation_lock.py's Redis-back spacing check counts a fail-open run | none (component: settlement-worker tests) | fixed | c59f294 (PR #105) |
 | BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | fixed | 8370917 (PR #106) |
+| BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | open | |
 
 ---
 
@@ -1368,4 +1369,33 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   ```
 - **Decision Log impact:** none.
 - **Summary (one sentence):** A test read a holder's lease and then killed it, assuming the kill would land before that lease expired; it now kills the holder right after its own lease-holding run, then reads the lease after the kill and checks that it is still the dead worker's.
+- **Notes:**
+
+### BUG-027 — test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left
+
+- **Found:** 2026-12-21 12:01 · M6 · T8 (`m6/t8-reconciler-gauges` after merging `main` at `eafbf51`, merge commit `11e0fe8`; case (3) is as on `main`, BUG-026's fix)
+- **Status:** open
+- **Component:** settlement-worker tests (`tests/reconciliation/test_reconciliation_lock.py`, case (3))
+- **Property / invariant touched:** none of 1–7.
+- **Symptom:** `test_a_dead_holders_lease_blocks_until_it_expires` failed on its check that the lease read after the kill names the killed worker:
+  ```
+  E           AssertionError: the lease read after the kill must name the killed worker 0 (DESKTOP-5V4VN5T:[2288, 32044]); got 'DESKTOP-5V4VN5T:4460:75a53d07-66b7-481f-9a68-9b9022f24230', PTTL 2245 ms: the kill landed after its lease expired
+
+  tests\reconciliation\test_reconciliation_lock.py:286: AssertionError
+  ```
+  From the workers' logs:
+  - Worker 0's run 14 was lease-holding and completed at 19:01:08.546Z (as_of 19:01:08.510Z). It was the first lease-holding run after the start, so worker 0 was the one killed.
+  - Worker 0 kept logging `reconciliation_skipped` until 19:01:11.976Z (run 27), 3.43 s after that run. The process was still alive, and its lease (set about 19:01:08.5Z, PX 3000) expired while it lived.
+  - Worker 2 took the next lease and completed run 25 at 19:01:11.929Z (as_of 19:01:11.851Z, duration 298 ms). With PTTL 2245 ms, the read was at about 19:01:12.38Z.
+  - The survivors only skipped until worker 2's run: the lease worked; the kill was late.
+  - The test doesn't record when it saw run 14 or how long `taskkill /F /T` took, so the 3.43 s can't yet be split between detection and the kill.
+- **How detected:** local rerun after merging `main` into T8, on Windows (12th Gen i5-1240P): `pytest tests/unit tests/reconciliation/test_reconciliation_lock.py`, 1 failed, 506 passed in 139.59 s. The other lock cases passed (contention; spacing `gapsMs=[2994, 3038, 2996, 3061, 3006]`; Redis-back `gapsMs=[3043, 3034]`; (6)). The same case passed in BUG-026's runs at 11:35, 11:36 and 11:38 (`killToReadMs` 4–5) and on CI for #106.
+- **Reproduction:** not yet attempted. Expected: hold the kill until the holder's lease has expired (a test-only delay longer than the lease's remaining time before `_kill_hard`), with a survivor winning the next lease.
+- **Time to diagnose:** about 10 minutes, from the workers' `.out.jsonl` logs (`pytest-284/reconciliation-lock0`).
+- **Root cause (diagnosed, not yet confirmed by a regression test):** BUG-026's fix made a late kill fail with a clear message instead of an empty window, but case (3) still needs the holder to die within its lease's remaining time: about 3 s minus the run, minus `MIN_PTTL_MS` (1500 ms), so roughly 1.4 s at TTL 3000. On this machine the holder outlived its run by 3.43 s.
+- **Why it wasn't caught earlier:** BUG-026's local runs and #106's CI run killed the holder in well under a second. This run's kill (or its detection) took about 3.4 s, as in BUG-026's original failure.
+- **Fix:** pending.
+- **Regression test:** pending.
+- **Decision Log impact:** none expected.
+- **Summary (one sentence):** pending.
 - **Notes:**
