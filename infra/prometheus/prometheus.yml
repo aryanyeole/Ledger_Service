@@ -1,0 +1,32 @@
+# Prometheus for the Compose stack (D-168). Targets are Compose service names on the Compose network; none of the
+# scraped ports is published (D-029, D-160, D-167).
+global:
+  scrape_interval: 5s
+  # Explicit: a scrape timeout may not exceed the interval (Prometheus' own default is 10 s).
+  scrape_timeout: 5s
+  evaluation_interval: 5s
+
+# Alerting and recording rules (T11). Resolved relative to this file: /etc/prometheus/rules in the container.
+rule_files:
+  - rules/*.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Actuator on the management port, which needs no API key (D-160).
+  - job_name: ledger-api
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["ledger-api:8081"]
+
+  - job_name: settlement-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["settlement-worker:8000"]
+
+  # Consumer lag for the settlement-worker group (D-166).
+  - job_name: kafka-exporter
+    static_configs:
+      - targets: ["kafka-exporter:9308"]

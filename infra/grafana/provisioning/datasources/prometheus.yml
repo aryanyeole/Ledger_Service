@@ -1,0 +1,14 @@
+# Grafana's one datasource (D-168). The fixed uid is what committed dashboards (T12) reference.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # Matches Prometheus' scrape interval, so $__rate_interval never spans fewer than four scrapes.
+      timeInterval: 5s

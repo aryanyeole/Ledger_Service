@@ -151,6 +151,75 @@ services:
       redis:
         condition: service_healthy
 
+  # Observability (D-166, D-168). Pinned like D-027; no restart policy (M8).
+  prometheus:
+    image: prom/prometheus:v3.13.7  # the 3.13 LTS line
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro  # prometheus.yml and rules/ (T11)
+      - prometheus-data:/prometheus  # docker compose down -v wipes it with Postgres and Kafka (D-028)
+    ports:
+      - "127.0.0.1:9090:9090"  # loopback only (D-029)
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  grafana:
+    image: grafana/grafana:13.4.0  # the OSS image (grafana/grafana-oss stopped at 13.0.2)
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # No calls home: usage reporting and update checks off.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    # No volume: every container Compose creates starts from the committed provisioning (D-168).
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/etc/grafana/dashboards:ro  # committed JSON (T12)
+    ports:
+      - "127.0.0.1:3000:3000"  # loopback only (D-029)
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    depends_on:
+      prometheus:
+        condition: service_healthy
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.9.0
+    # Consumer lag (D-166). kafka.version 4.0.0 is Sarama 1.45.0's highest known version (the 2.0.0 default predates
+    # KIP-896's baseline); offset.show-all keeps lag reported while the group has no members. Only the topic the
+    # group reads: DLQ offsets aren't settlement lag. A partition with no commit reports -1, so lag is derived from
+    # the topic's end and oldest offsets there (D-166, T11's rule). $$ is a literal $. Its logs are klog text.
+    command:
+      - --kafka.server=kafka:29092
+      - --kafka.version=4.0.0
+      - --group.filter=^settlement-worker$$
+      - --topic.filter=^ledger\.payments\.v1$$
+      - --offset.show-all
+    # Not published: Prometheus scrapes it over the Compose network.
+    healthcheck:
+      # The landing page is static; /metrics would query Kafka on every check.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9308/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      kafka:
+        condition: service_healthy
+
 volumes:
   pgdata:
   kafka-data:
+  prometheus-data:
