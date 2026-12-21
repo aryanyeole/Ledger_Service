@@ -9,7 +9,8 @@ nothing bleeds between cases, and stops its workers (exit 0), except the holder 
 skipping. (2) spacing: consecutive runs' as_of (the DB clock) are a lease period apart, give or take ε = 300 ms, and
 never far more (someone always picks the lease up). (3) a dead holder: its lease still blocks the survivors until it
 expires, then a survivor runs. (4) Redis stopped: every worker runs (fail open), with the 1 s bypass between real
-attempts; after Redis returns, runs are spaced again. The config bound (5) is T12's test_an_invalid_lock_ttl_exits_2.
+attempts; after Redis returns, lease-holding runs are spaced again, and a brief pause right after one makes some ticks
+fail open, each with its reconciliation_lock_unavailable line (BUG-025). The config bound (5) is T12's test_an_invalid_lock_ttl_exits_2.
 
 Clocks: spacing uses as_of (the DB's clock); windows use the workers' own log timestamps (the host's clock), compared
 only with host time, never with as_of.
@@ -44,6 +45,7 @@ TTL_MS = 3000
 INTERVAL_MS = 200
 EPSILON_MS = 300
 SLACK_MS = 1000
+PAUSE_MS = 1000  # > the lease SET's 300 ms bound plus a 200 ms tick, so every worker's next SET times out (BUG-025)
 ENV = {
     "RECONCILE_INTERVAL_MS": str(INTERVAL_MS),
     "RECONCILE_LOCK_TTL_MS": str(TTL_MS),
@@ -314,13 +316,36 @@ def test_with_redis_stopped_every_worker_runs_then_spacing_returns(lock_rs):
                 assert (run["drifted_accounts"], run["global_sum"], run["escrow_drift"]) == (0, "0.0000", "0.0000")
         print(f"RECONCILE_LOCK redis-down windowS={window_s:.1f} perWorker(index, realAttempts, bypassed, runs)={report}")
 
-        # Spaced again: past 2 lease periods (and the bypass), consecutive runs are a period apart.
+        # Spaced again: past 2 lease periods (and the bypass), consecutive lease-holding runs are a period apart
+        # (BUG-025). A lease SET can still time out after recovery (seen on a loaded machine); so that this is exercised
+        # on every run, Redis is paused (D-129) for PAUSE_MS right after the first lease-holding run past the settle
+        # point: each worker's next SET hits the 300 ms bound, that tick fails open and runs inside the lease's period.
         settle = _now() + timedelta(milliseconds=2 * TTL_MS + 1000)
-        after = _wait(lambda: (lambda c: c if len(c) >= 3 else None)(
-            sorted(_events(workers, "reconciliation_completed", settle), key=lambda pair: _as_of(pair[1]))),
-            40, "three runs after Redis returned", workers)
-        gaps = [_ms(_as_of(b[1]) - _as_of(a[1])) for a, b in zip(after, after[1:])]
-        print(f"RECONCILE_LOCK redis-back gapsMs={[round(g) for g in gaps]}")
+        _wait(lambda: [r for r in _runs(workers, settle) if r[2]], 40, "a lease-holding run after Redis returned", workers)
+        container.pause()
+        try:
+            time.sleep(PAUSE_MS / 1000)
+        finally:
+            container.unpause()
+        holding = _wait(lambda: (lambda c: c if len(c) >= 3 else None)(
+            sorted([(i, e) for i, e, h in _runs(workers, settle) if h], key=lambda pair: _as_of(pair[1]))),
+            40, "three lease-holding runs after Redis returned", workers)
+        recovered = sorted(_runs(workers, settle), key=lambda run: _as_of(run[1]))
+        fail_open = _fail_open_report(workers, recovered)
+        gaps = [_ms(_as_of(b[1]) - _as_of(a[1])) for a, b in zip(holding, holding[1:])]
+        print(f"RECONCILE_LOCK redis-back gapsMs={[round(g) for g in gaps]} failOpen={fail_open}")
+        # Fail-open stays visible, never silently excluded: a run less than a lease period after a lease-holding run
+        # can't have held the lease, so it must have logged reconciliation_lock_unavailable.
+        unavailable = {(i, e["run_id"]) for i, w in enumerate(workers) for e in w.events("reconciliation_lock_unavailable")}
+        last_holding = None
+        for index, event, held in recovered:
+            if last_holding is not None and _ms(_as_of(event) - last_holding) < TTL_MS - EPSILON_MS:
+                assert (index, event["run_id"]) in unavailable, (
+                    f"worker {index} run {event['run_id']} ran {_ms(_as_of(event) - last_holding):.0f} ms after a "
+                    f"lease-holding run without reconciliation_lock_unavailable", recovered)
+            if held:
+                last_holding = _as_of(event)
+        assert any(cls is not None for _i, _run_id, cls in fail_open), ("the pause made no lease SET time out", fail_open)
         assert min(gaps) >= TTL_MS - EPSILON_MS, gaps
         _stop_all(workers)
     _clean(workers)
