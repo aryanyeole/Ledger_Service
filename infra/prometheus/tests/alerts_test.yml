@@ -688,7 +688,8 @@ tests:
               description: "The oldest AUTHORIZED payment seen by settlement-worker:8000's last reconciliation run is over 300 s old; its money is held in ESCROW (D-165)."
 
   # --- balance cache invalidation: failed / (sent + failed) over 5 m, above 0.5 for 1 m ---
-  # Worker: 1 sent and 3 failed per step (0.75); API: 3 sent and 2 failed (0.4).
+  # Worker: 1 sent and 3 failed per step (0.75); API: 3 sent and 2 failed (0.4). Both reach 20 invalidations in the
+  # window at 25 s, so the worker's alert is pending from 25 s and fires at 85 s.
   - name: worker invalidations mostly failing fire; the API's 0.4 doesn't
     interval: 5s
     input_series:
@@ -704,7 +705,7 @@ tests:
       - eval_time: 55s
         alertname: BalanceInvalidationFailingWorker
         exp_alerts: []
-      - eval_time: 70s
+      - eval_time: 90s
         alertname: BalanceInvalidationFailingWorker
         exp_alerts:
           - exp_labels:
@@ -734,7 +735,7 @@ tests:
       - eval_time: 55s
         alertname: BalanceInvalidationFailingApi
         exp_alerts: []
-      - eval_time: 70s
+      - eval_time: 90s
         alertname: BalanceInvalidationFailingApi
         exp_alerts:
           - exp_labels:
@@ -747,6 +748,62 @@ tests:
       - eval_time: 4m
         alertname: BalanceInvalidationFailingWorker
         exp_alerts: []
+
+  # A burst of 7 invalidations at 60 s, all failed, nothing sent (the live check's ledger-api after a recreate: no Redis
+  # connection yet, D-137). The ratio is 1, but 7 is under the 20-invalidation minimum. The worker's failed series
+  # already exists from an earlier failure (it is created on the first one).
+  - name: "7 of 7 invalidations failing doesn't fire"
+    interval: 5s
+    input_series:
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="sent"}'
+        values: '5x60'
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="failed"}'
+        values: '3x11 10x48'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="sent"}'
+        values: '5x60'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="failed"}'
+        values: '0x11 7x48'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BalanceInvalidationFailingWorker
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: BalanceInvalidationFailingApi
+        exp_alerts: []
+
+  # The same burst with 20 invalidations, all failed: pending from 60 s, firing at 120 s.
+  - name: "20 of 20 invalidations failing fires"
+    interval: 5s
+    input_series:
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="sent"}'
+        values: '5x60'
+      - series: 'settlement_balance_invalidations_total{instance="settlement-worker:8000", job="settlement-worker", result="failed"}'
+        values: '3x11 23x48'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="sent"}'
+        values: '5x60'
+      - series: 'ledger_balance_cache_invalidation_total{application="ledger-api", instance="ledger-api:8081", job="ledger-api", result="failed"}'
+        values: '0x11 20x48'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BalanceInvalidationFailingWorker
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: settlement-worker:8000
+              job: settlement-worker
+            exp_annotations:
+              summary: "most of the worker's balance invalidations are failing"
+              description: "Over half of settlement-worker:8000's balance invalidations failed in the last 5 m; balances are stale up to the cache TTL (D-142, D-152)."
+      - eval_time: 3m
+        alertname: BalanceInvalidationFailingApi
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: ledger-api:8081
+              job: ledger-api
+            exp_annotations:
+              summary: "most of the API's balance invalidations are failing"
+              description: "Over half of ledger-api:8081's balance invalidations failed in the last 5 m; balances are stale up to the cache TTL (D-142, D-147)."
 
   # No invalidations at all (both counters flat): 0 / 0 is NaN and never fires. A worker whose failed series doesn't
   # exist yet (created on first failure) has no ratio either.

@@ -43,8 +43,8 @@ their own group, `slo-7d`. **No alert depends on the 60 s group.**
 | LedgerDrift | critical | `(ledger_drift_accounts > 0 or ledger_entries_global_sum != 0 or ledger_escrow_drift_amount != 0) and on (instance, job) (ledger:reconciliation_fresh:bool == 1)` | — | Reconciliation run (D-114, D-165), every 60 s plus the run's own duration; freshness via a recording rule | 60 + 5 + 5 + 5 = **75 s** plus one run's duration |
 | ReconciliationStale | warning | `absent(ledger_reconciliation_interval_seconds) or min(time() - (ledger_reconciliation_last_completed_timestamp_seconds > on (instance, job) process_start_time_seconds or on (instance, job) process_start_time_seconds or ledger_reconciliation_last_completed_timestamp_seconds) and on (instance, job) ledger_reconciliation_interval_seconds) > 1.5 * max(ledger:reconciliation_freshness_bound:seconds)` | 1m | The newest run's completion timestamp, or the worker's process start if it hasn't completed a run since; Prometheus computes the wait itself, 0 s; the bound via a recording rule | 0 + 5 + 5 + 5 + 60 = **75 s** after no run has completed for 3 × max(lease TTL, interval) (180 s in Compose) |
 | OldestAuthorizedPaymentAge | warning | `ledger_oldest_authorized_payment_age_seconds > 300 and on (instance, job) (ledger:reconciliation_fresh:bool == 1)` | — | Reconciliation run, every 60 s plus its duration; freshness via a recording rule | 60 + 5 + 5 + 5 = **75 s** plus one run's duration, after the payment turns 300 s old |
-| BalanceInvalidationFailingWorker | warning | `sum by (instance, job) (rate(settlement_balance_invalidations_total{result="failed"}[5m])) / sum by (instance, job) (rate(settlement_balance_invalidations_total[5m])) > 0.5` | 1m | Worker counters, 0 s | 0 + 5 + 5 + 60 = **70 s** after the 5 m failure ratio passes 0.5 |
-| BalanceInvalidationFailingApi | warning | the same on `ledger_balance_cache_invalidation_total` | 1m | API counters, 0 s | **70 s** |
+| BalanceInvalidationFailingWorker | warning | `sum by (instance, job) (rate(settlement_balance_invalidations_total{result="failed"}[5m])) / sum by (instance, job) (rate(settlement_balance_invalidations_total[5m])) > 0.5 and sum by (instance, job) (increase(settlement_balance_invalidations_total[5m])) >= 20` | 1m | Worker counters, 0 s | 0 + 5 + 5 + 60 = **70 s** after the 5 m failure ratio passes 0.5 with at least 20 invalidations in the window |
+| BalanceInvalidationFailingApi | warning | the same on `ledger_balance_cache_invalidation_total`, with the same 20-invalidation minimum | 1m | API counters, 0 s | **70 s** |
 | SLOFastBurn | critical | `slo:burn_rate:rate1h > 8.4 and on (slo) slo:burn_rate:rate5m > 8.4` | — | HTTP request metrics and the settlement histogram, recorded at the event, 0 s; via the `slo` group's recording rules | 0 + 5 + 5 + 5 = **15 s** after both windows' burn rates pass 8.4 |
 | SLOSlowBurn | warning | `slo:burn_rate:rate6h > 2.8 and on (slo) slo:burn_rate:rate30m > 2.8` | — | As above, 0 s | **15 s** after both windows' burn rates pass 2.8 |
 
@@ -62,7 +62,12 @@ Notes:
   `increase()` can't see their first event. The `unless … offset 5m` term fires for the 5 minutes after a series
   first appears.
 - **Invalidation ratios**: sent and failed are exclusive outcomes, so the ratio is failed / (sent + failed). With no
-  invalidations the ratio is 0 / 0 = NaN, which never compares true.
+  invalidations the ratio is 0 / 0 = NaN, which never compares true. Both alerts also need at least 20
+  invalidations in the 5 m window. An invalidation sent while no Redis connection exists returns at once and counts
+  as failed (D-137), so a few writes right after a start can all fail without the cache failing. T11's live check
+  saw this on ledger-api: 7 of 7 failed inside the two 1 s bypass windows after its first two connect attempts
+  failed. The worker's failed series is created on its first failure, which `increase()` doesn't count, so a
+  worker whose first failures start the series fires from its 21st failure.
 
 ## Clocks
 

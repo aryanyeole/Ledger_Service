@@ -67,7 +67,9 @@ $Mutations = @(
     (M "M30" "slo:error_ratio:rate5m (SLO-3)" "good bucket le=""30.0"" becomes le=""30""" "rules/slo.yml" 'seconds_bucket{le="30.0"}[5m]' 'seconds_bucket{le="30"}[5m]' @("slo_test.yml") 'slo:error_ratio:rate5m{slo=\"settlement_timeliness\"}'),
     (M "M31" "slo:burn_rate:rate5m" "divides by the objective, not 1 - objective" "rules/slo.yml" 'expr: slo:error_ratio:rate5m / on (slo) (1 - slo:objective:ratio)' 'expr: slo:error_ratio:rate5m / on (slo) slo:objective:ratio' @("slo_test.yml") 'slo:burn_rate:rate5m{slo=\"write_availability\"}'),
     (M "M32" "slo:error_budget_remaining:ratio7d" "budget remaining = burn rate (1 - dropped)" "rules/slo.yml" 'expr: 1 - slo:burn_rate:rate7d' 'expr: slo:burn_rate:rate7d' @("slo_7d_test.yml") 'slo:error_budget_remaining:ratio7d'),
-    (M "M33" "ReconciliationStale" "a fresh worker's wait counted from 1970, not its process start" "rules/alerts.yml" '\n              or on (instance, job) process_start_time_seconds' '' @($A) "a restarted worker before its first run doesn't fire")
+    (M "M33" "ReconciliationStale" "a fresh worker's wait counted from 1970, not its process start" "rules/alerts.yml" '\n              or on (instance, job) process_start_time_seconds' '' @($A) "a restarted worker before its first run doesn't fire"),
+    (M "M34" "BalanceInvalidationFailingWorker" "20-invalidation minimum removed" "rules/alerts.yml" '\n          and sum by (instance, job) (increase(settlement_balance_invalidations_total[5m])) >= 20' '' @($A) "7 of 7 invalidations failing doesn't fire"),
+    (M "M35" "BalanceInvalidationFailingApi" "20-invalidation minimum removed" "rules/alerts.yml" '\n          and sum by (instance, job) (increase(ledger_balance_cache_invalidation_total[5m])) >= 20' '' @($A) "7 of 7 invalidations failing doesn't fire")
 )
 
 function Count-Occurrences([string] $text, [string] $needle) {
@@ -102,7 +104,8 @@ foreach ($m in $Mutations) {
     $dir = New-Copy
     try {
         $path = Join-Path $dir ($m.File -replace "/", "\")
-        $text = [IO.File]::ReadAllText($path)
+        # A Windows checkout may have CRLF; the substitutions are written with LF.
+        $text = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
         $n = Count-Occurrences $text $m.Old
         if ($n -ne 1) { throw "$($m.Id): old text occurs $n times in $($m.File), expected exactly once" }
         [IO.File]::WriteAllText($path, $text.Replace($m.Old, $m.New), $Utf8)

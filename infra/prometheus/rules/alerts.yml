@@ -153,10 +153,13 @@ groups:
           description: "The oldest AUTHORIZED payment seen by {{ $labels.instance }}'s last reconciliation run is over 300 s old; its money is held in ESCROW (D-165)."
 
       # --- cache invalidation (sent and failed are exclusive outcomes; 0/0 is NaN and never fires) ---
+      # At least 20 invalidations in the 5 m window: a few right after a start, sent while no Redis connection exists
+      # yet, return at once as failed (D-137) and aren't a failing cache on their own (T11's live check: 7 of 7).
       - alert: BalanceInvalidationFailingWorker
         expr: >-
           sum by (instance, job) (rate(settlement_balance_invalidations_total{result="failed"}[5m]))
           / sum by (instance, job) (rate(settlement_balance_invalidations_total[5m])) > 0.5
+          and sum by (instance, job) (increase(settlement_balance_invalidations_total[5m])) >= 20
         for: 1m
         labels:
           severity: warning
@@ -168,6 +171,7 @@ groups:
         expr: >-
           sum by (instance, job) (rate(ledger_balance_cache_invalidation_total{result="failed"}[5m]))
           / sum by (instance, job) (rate(ledger_balance_cache_invalidation_total[5m])) > 0.5
+          and sum by (instance, job) (increase(ledger_balance_cache_invalidation_total[5m])) >= 20
         for: 1m
         labels:
           severity: warning
