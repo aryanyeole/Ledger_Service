@@ -44,7 +44,7 @@
 | BUG-025 | 2026-12-21 10:54 | M6 | test_reconciliation_lock.py's Redis-back spacing check counts a fail-open run | none (component: settlement-worker tests) | fixed | c59f294 (PR #105) |
 | BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | fixed | 8370917 (PR #106) |
 | BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | fixed | 1e31def (PR #107) |
-| BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 |
+| BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
 
 ---
 
@@ -1453,7 +1453,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - from a worker that hadn't connected: the event comes before the worker's first completed run, so it completed none before Redis stopped;
   - inside the outage window (from just before the stop to the restart), or on that worker's first run after Redis returned.
 
-  Any other class, any failure outside that window, any failure from a worker that had already completed a run, and any drift still fail. `_clean` takes the allowed `(worker, run_id)` set, and every other case passes none. Commit `b7d3201` on `m6/t8e-bug-028-lock-case-4-connect`.
+  Any other class, any failure outside that window, any failure from a worker that had already completed a run, and any drift still fail. `_clean` takes the allowed `(worker, run_id)` set, and every other case passes none. Commit `b7d3201` on `m6/t8e-bug-028-lock-case-4-connect` · PR #108.
 - **Regression test:** `test_with_redis_stopped_every_worker_runs_then_spacing_returns`, case (4), with a test-only Postgres pause (`docker` SDK `pause()`, D-129). Postgres is paused just before Redis stops and unpaused 1.6 s after the stop. The pause is applied and reverted by `mutate.py` (file restored byte-identical each time).
   Red (2026-12-21 12:49): main's case (4). Workers 1 and 2 had not run before the stop and each failed once (`Transient`, `TimeoutError: `) before its first completed run; worker 0, which had run, didn't fail:
   ```
