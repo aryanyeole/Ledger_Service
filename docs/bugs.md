@@ -1280,3 +1280,31 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Decision Log impact:** none.
 - **Summary (one sentence):** A test expected a cache miss while the gateway could still be skipping Redis after a timeout; it now waits for the gateway first.
 - **Notes:**
+
+### BUG-025 — test_reconciliation_lock.py's Redis-back spacing check counts a fail-open run
+
+- **Found:** 2026-12-21 10:54 · M6 · T8 (`m6/t8-reconciler-gauges`, uncommitted T8 changes; none touches the lease, its bypass or this test's case (4))
+- **Status:** open
+- **Component:** settlement-worker tests (`tests/reconciliation/test_reconciliation_lock.py`, case (4))
+- **Property / invariant touched:** none of 1–7.
+- **Symptom:** `test_with_redis_stopped_every_worker_runs_then_spacing_returns` failed on its Redis-back spacing assertion:
+  ```
+  >           assert min(gaps) >= TTL_MS - EPSILON_MS, gaps
+  E           AssertionError: [3049.51, 537.605]
+  E           assert 537.605 >= (3000 - 300)
+  E            +  where 537.605 = min([3049.51, 537.605])
+
+  tests\reconciliation\test_reconciliation_lock.py:326: AssertionError
+  ```
+  Captured: `RECONCILE_LOCK redis-down windowS=4.0 perWorker(index, realAttempts, bypassed, runs)=[(0, 3, 13, 16), (1, 3, 13, 16), (2, 3, 13, 16)]`, `RECONCILE_LOCK redis-back gapsMs=[3050, 538]`.
+  The three runs compared are worker 0's runs 67, 80 and 81 (as_of 17:54:00.092Z, 17:54:03.142Z, 17:54:03.679Z). Run 81 failed open: worker 0 logged `reconciliation_lock_unavailable` for it at 17:54:03.630Z with `exception_class: redis.exceptions.TimeoutError`, more than 7 s after Redis had been restarted and answered a PING; runs 82–84 followed inside the 1 s bypass (`exception_class: null`).
+- **How detected:** local pre-push run for T8 on Windows (12th Gen i5-1240P): `pytest tests/unit tests/reconciliation tests/integration/test_reconcile_snapshot.py tests/negative_controls/test_two_query_reconciliation.py`, 1 failed, 527 passed in 476.65 s.
+- **Reproduction:** not yet attempted. Expected: make one lease SET exceed the 300 ms bound (`LEASE_BOUND_MS`) during case (4)'s Redis-back window.
+- **Time to diagnose:** about 10 minutes, from the workers' own `.out.jsonl` logs.
+- **Root cause (diagnosed, not yet confirmed by a regression test):** the module docstring says a lease SET that times out makes that tick fail open and run (D-144), "designed behaviour, reported but not held to the lease's claims", and cases (1)–(3) assert over lease-holding runs only. Case (4)'s Redis-back spacing check uses every `reconciliation_completed` after `settle`, fail-open runs included, so one SET over 300 ms on a loaded machine fails it.
+- **Why it wasn't caught earlier:** it needs a lease SET to exceed 300 ms after Redis is back; CI and earlier local runs didn't hit one.
+- **Fix:** pending.
+- **Regression test:** pending.
+- **Decision Log impact:** none expected.
+- **Summary (one sentence):** pending.
+- **Notes:**
