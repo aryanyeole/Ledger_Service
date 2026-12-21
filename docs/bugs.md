@@ -43,7 +43,7 @@
 | BUG-024 | 2026-12-07 21:00 | M6 | RedisOutageTest.flushed expects a cache miss while the gateway may still be bypassing Redis | none (component: ledger-api tests) | fixed | 24541db (PR #100) |
 | BUG-025 | 2026-12-21 10:54 | M6 | test_reconciliation_lock.py's Redis-back spacing check counts a fail-open run | none (component: settlement-worker tests) | fixed | c59f294 (PR #105) |
 | BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | fixed | 8370917 (PR #106) |
-| BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | open | |
+| BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | fixed | 1e31def |
 
 ---
 
@@ -1374,7 +1374,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-027 — test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left
 
 - **Found:** 2026-12-21 12:01 · M6 · T8 (`m6/t8-reconciler-gauges` after merging `main` at `eafbf51`, merge commit `11e0fe8`; case (3) is as on `main`, BUG-026's fix)
-- **Status:** open
+- **Status:** fixed
 - **Component:** settlement-worker tests (`tests/reconciliation/test_reconciliation_lock.py`, case (3))
 - **Property / invariant touched:** none of 1–7.
 - **Symptom:** `test_a_dead_holders_lease_blocks_until_it_expires` failed on its check that the lease read after the kill names the killed worker:
@@ -1391,11 +1391,25 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - The test doesn't record when it saw run 14 or how long `taskkill /F /T` took, so the 3.43 s can't yet be split between detection and the kill.
 - **How detected:** local rerun after merging `main` into T8, on Windows (12th Gen i5-1240P): `pytest tests/unit tests/reconciliation/test_reconciliation_lock.py`, 1 failed, 506 passed in 139.59 s. The other lock cases passed (contention; spacing `gapsMs=[2994, 3038, 2996, 3061, 3006]`; Redis-back `gapsMs=[3043, 3034]`; (6)). The same case passed in BUG-026's runs at 11:35, 11:36 and 11:38 (`killToReadMs` 4–5) and on CI for #106.
 - **Reproduction:** not yet attempted. Expected: hold the kill until the holder's lease has expired (a test-only delay longer than the lease's remaining time before `_kill_hard`), with a survivor winning the next lease.
+  Done 2026-12-21 12:18 with a test-only 1.6 s delay before the kill at the 3 s lease: the holder's lease is still live but under `MIN_PTTL_MS` when read, so the PTTL check fails every time.
 - **Time to diagnose:** about 10 minutes, from the workers' `.out.jsonl` logs (`pytest-284/reconciliation-lock0`).
-- **Root cause (diagnosed, not yet confirmed by a regression test):** BUG-026's fix made a late kill fail with a clear message instead of an empty window, but case (3) still needs the holder to die within its lease's remaining time: about 3 s minus the run, minus `MIN_PTTL_MS` (1500 ms), so roughly 1.4 s at TTL 3000. On this machine the holder outlived its run by 3.43 s.
+- **Root cause (confirmed by the regression test):** BUG-026's fix made a late kill fail with a clear message instead of an empty window, but case (3) still needs the holder to die within its lease's remaining time: about 3 s minus the run, minus `MIN_PTTL_MS` (1500 ms), so roughly 1.4 s at TTL 3000. On this machine the holder outlived its run by 3.43 s.
 - **Why it wasn't caught earlier:** BUG-026's local runs and #106's CI run killed the holder in well under a second. This run's kill (or its detection) took about 3.4 s, as in BUG-026's original failure.
-- **Fix:** pending.
-- **Regression test:** pending.
-- **Decision Log impact:** none expected.
-- **Summary (one sentence):** pending.
+- **Fix:** case (3)'s workers run with `RECONCILE_LOCK_TTL_MS=10000` (`DEAD_HOLDER_TTL_MS`), leaving about 8.4 s for noticing the run and the kill. That still satisfies D-144's bound with this module's DB settings (≥ 2 × 1000 + 1000 = 3000 ms). `_kill_hard` returns when the kill was issued and how long the kill call took. Case (3)'s output line and its holder and PTTL failure messages carry `runAt`, `seenAt`, `killIssuedAt`, `taskkillMs` (`sigkillMs` off Windows), `exitedAt`, `readAt` and `pttlMs`. Commit `1e31def` on `m6/t8d-bug-027-lock-case-3-margin`.
+- **Regression test:** `test_a_dead_holders_lease_blocks_until_it_expires`, case (3), with a test-only 1.6 s delay before the kill, applied and reverted by `mutate.py` (file restored byte-identical each time).
+  Red (2026-12-21 12:18): main's case (3), at the 3 s lease:
+  ```
+  E           AssertionError: the killed worker's lease had 777 ms left when read after the kill; case (3) needs at least 1500 ms so that every survivor makes a real SET attempt before it expires
+  E           assert 777 >= 1500
+  tests\reconciliation\test_reconciliation_lock.py:288: AssertionError
+  1 failed in 41.60s
+  ```
+  Green (2026-12-21 12:20): the fixed case (3), at the 10 s lease:
+  ```
+  RECONCILE_LOCK dead-holder worker=0 value=32248:9aff58a3-5e21-4b5e-ac9c-7c73aefafd64 ttlMs=10000 runAt=2026-12-21T19:20:15.309840+00:00 seenAt=2026-12-21T19:20:15.385284+00:00 killIssuedAt=2026-12-21T19:20:16.985493+00:00 taskkillMs=521 exitedAt=2026-12-21T19:20:17.506981+00:00 readAt=2026-12-21T19:20:17.511611+00:00 pttlMs=7779 killToReadMs=5 expiryToFirstSurvivorRunMs=153 survivorSkipsBeforeExpiry=72 failOpen=[]
+  1 passed in 74.55s
+  ```
+  In the 12:23 module run without the delay, case (3) passed with `seenAt` 1974 ms after `runAt`, `taskkillMs=4030` and `pttlMs=3568`. That is about 6 s from the run to the read, which would have failed at the 3 s lease.
+- **Decision Log impact:** none.
+- **Summary (one sentence):** At the 3 s lease, case (3) gave the hard kill only about 1.4 s, and a slow `taskkill /F /T` exceeded it; the case now runs its workers with a 10 s lease and records the kill's timing.
 - **Notes:**
