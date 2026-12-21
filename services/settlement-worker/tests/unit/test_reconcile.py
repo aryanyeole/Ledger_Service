@@ -19,7 +19,16 @@ def _at(seconds: int) -> datetime:
     return T0 + timedelta(seconds=seconds)
 
 
-def _rows(accounts, *, authorized_sum=D("40.0000"), global_sum=D("0.0000"), max_transaction_id=5, as_of=T0):
+def _rows(
+    accounts,
+    *,
+    authorized_sum=D("40.0000"),
+    global_sum=D("0.0000"),
+    max_transaction_id=5,
+    as_of=T0,
+    oldest_authorized_created_at=None,
+    oldest_authorized_age_us=None,
+):
     """accounts: (id, type, balance, entry_sum, last_entry_id); the window columns repeat on each row."""
     return [
         {
@@ -31,6 +40,8 @@ def _rows(accounts, *, authorized_sum=D("40.0000"), global_sum=D("0.0000"), max_
             "global_sum": global_sum,
             "max_transaction_id": max_transaction_id,
             "authorized_sum": authorized_sum,
+            "oldest_authorized_created_at": oldest_authorized_created_at,
+            "oldest_authorized_age_us": oldest_authorized_age_us,
             "as_of": as_of,
         }
         for account_id, account_type, balance, entry_sum, last_entry_id in accounts
@@ -67,6 +78,14 @@ def test_a_clean_snapshot():
     assert (evaluation.global_sum, evaluation.escrow_drift, evaluation.max_transaction_id) == (D("0"), D("0"), 5)
     assert evaluation.account_ids == (1, 2, 3, 4, 5, 6)
     assert (evaluation.as_of, evaluation.result) == (T0, "ok")
+
+
+def test_the_oldest_authorized_payment_comes_from_the_snapshot():
+    created = T0 - timedelta(seconds=90)
+    evaluation = evaluate(_rows(CLEAN, oldest_authorized_created_at=created, oldest_authorized_age_us=90_000_000))
+    assert (evaluation.oldest_authorized_created_at, evaluation.oldest_authorized_age_us) == (created, 90_000_000)
+    none = evaluate(_rows(CLEAN))
+    assert (none.oldest_authorized_created_at, none.oldest_authorized_age_us) == (None, None)
 
 
 def test_one_drifted_account_drifts_by_balance_minus_entry_sum():
@@ -182,23 +201,23 @@ def test_a_drift_series_exists_only_after_a_drift_and_goes_to_zero_on_repair():
     registry = CollectorRegistry()
     reconcile_metrics = ReconcileMetrics(registry)
 
-    reconcile_metrics.completed({}, D("0.0000"), D("0.0000"), "ok")
+    reconcile_metrics.completed({}, D("0.0000"), D("0.0000"), "ok", None)
     assert _drift_series(registry) == {}  # no per-account series before a drift
     assert _sample(registry, "ledger_drift_accounts") == 0
     assert _sample(registry, "ledger_reconciliation_runs_total", {"result": "ok"}) == 1
     assert _sample(registry, "ledger_reconciliation_last_completed_timestamp_seconds") > 0
 
     # Samples are stored as binary floats by the library; -0.5 is exact in binary, so == stays exact.
-    reconcile_metrics.completed({4: D("10.0000"), 6: D("-0.5000")}, D("0.0000"), D("10.0000"), "drift")
+    reconcile_metrics.completed({4: D("10.0000"), 6: D("-0.5000")}, D("0.0000"), D("10.0000"), "drift", None)
     assert _drift_series(registry) == {"4": 10, "6": D("-0.5")}
     assert _sample(registry, "ledger_drift_accounts") == 2
     assert _sample(registry, "ledger_escrow_drift_amount") == 10
     assert _sample(registry, "ledger_reconciliation_runs_total", {"result": "drift"}) == 1
 
-    reconcile_metrics.completed({6: D("-0.5000")}, D("0.0000"), D("0.0000"), "drift")  # 4 repaired
+    reconcile_metrics.completed({6: D("-0.5000")}, D("0.0000"), D("0.0000"), "drift", None)  # 4 repaired
     assert _drift_series(registry) == {"4": 0, "6": D("-0.5")}
 
-    reconcile_metrics.completed({}, D("0.0000"), D("0.0000"), "ok")  # both repaired: still there, at 0
+    reconcile_metrics.completed({}, D("0.0000"), D("0.0000"), "ok", None)  # both repaired: still there, at 0
     assert _drift_series(registry) == {"4": 0, "6": 0}
     assert _sample(registry, "ledger_drift_accounts") == 0
     assert _sample(registry, "ledger_escrow_drift_amount") == 0
@@ -207,3 +226,55 @@ def test_a_drift_series_exists_only_after_a_drift_and_goes_to_zero_on_repair():
     reconcile_metrics.failed()
     assert _sample(registry, "ledger_reconciliation_runs_total", {"result": "error"}) == 1
     assert _sample(registry, "ledger_reconciliation_runs_total", {"result": "ok"}) == 2
+
+
+# D-165: the oldest-AUTHORIZED age and the configuration gauges
+
+
+def test_the_oldest_authorized_age_is_seconds_then_zero_when_none_is_authorized():
+    registry = CollectorRegistry()
+    reconcile_metrics = ReconcileMetrics(registry)
+    assert _sample(registry, "ledger_oldest_authorized_payment_age_seconds") == 0  # exists before any run
+
+    reconcile_metrics.completed({}, D("0.0000"), D("0.0000"), "ok", 2_500_000)
+    assert _sample(registry, "ledger_oldest_authorized_payment_age_seconds") == D("2.5")
+    reconcile_metrics.completed({}, D("0.0000"), D("0.0000"), "ok", None)  # nothing AUTHORIZED
+    assert _sample(registry, "ledger_oldest_authorized_payment_age_seconds") == 0
+
+
+def test_a_negative_age_from_the_row_is_a_gauge_of_zero():
+    registry = CollectorRegistry()
+    reconcile_metrics = ReconcileMetrics(registry)
+    reconcile_metrics.completed({}, D("0.0000"), D("0.0000"), "ok", 2_500_000)
+    reconcile_metrics.completed({}, D("0.0000"), D("0.0000"), "ok", -1_500)
+    assert _sample(registry, "ledger_oldest_authorized_payment_age_seconds") == 0
+
+
+def test_skipped_and_failed_runs_keep_every_gauge():
+    registry = CollectorRegistry()
+    reconcile_metrics = ReconcileMetrics(registry)
+    reconcile_metrics.configured(1000, None)
+    reconcile_metrics.completed({4: D("1.0000")}, D("0.0000"), D("2.0000"), "drift", 7_000_000)
+    names = ("ledger_oldest_authorized_payment_age_seconds", "ledger_drift_accounts", "ledger_escrow_drift_amount",
+             "ledger_reconciliation_last_completed_timestamp_seconds", "ledger_reconciliation_interval_seconds",
+             "ledger_reconciliation_lease_ttl_seconds")
+    before = {name: _sample(registry, name) for name in names}
+    reconcile_metrics.skipped()
+    reconcile_metrics.failed()
+    assert {name: _sample(registry, name) for name in names} == before
+    assert before["ledger_oldest_authorized_payment_age_seconds"] == 7
+
+
+def test_configuration_gauges_exist_only_once_configured():
+    registry = CollectorRegistry()
+    reconcile_metrics = ReconcileMetrics(registry)
+    assert _sample(registry, "ledger_reconciliation_interval_seconds") is None
+    assert _sample(registry, "ledger_reconciliation_lease_ttl_seconds") is None
+    reconcile_metrics.configured(1500, None)  # no lease (no REDIS_URL): 0
+    assert _sample(registry, "ledger_reconciliation_interval_seconds") == D("1.5")
+    assert _sample(registry, "ledger_reconciliation_lease_ttl_seconds") == 0
+
+    leased = CollectorRegistry()
+    ReconcileMetrics(leased).configured(250, 3000)  # 0.25 is exact in binary, so == stays exact
+    assert _sample(leased, "ledger_reconciliation_interval_seconds") == D("0.25")
+    assert _sample(leased, "ledger_reconciliation_lease_ttl_seconds") == 3

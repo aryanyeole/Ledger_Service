@@ -115,7 +115,8 @@ D = Decimal
 AS_OF = datetime(2026, 11, 22, 12, 0, 0, tzinfo=timezone.utc)
 CLEAN_ROWS = [
     {"id": i, "type": t, "balance": b, "entry_sum": b, "last_entry_id": i, "global_sum": D("0.0000"),
-     "max_transaction_id": 3, "authorized_sum": D("0.0000"), "as_of": AS_OF}
+     "max_transaction_id": 3, "authorized_sum": D("0.0000"), "oldest_authorized_created_at": None,
+     "oldest_authorized_age_us": None, "as_of": AS_OF}
     for i, t, b in [(1, "EXTERNAL", D("-10.0000")), (2, "ESCROW", D("0.0000")), (3, "CUSTOMER", D("10.0000"))]
 ]
 

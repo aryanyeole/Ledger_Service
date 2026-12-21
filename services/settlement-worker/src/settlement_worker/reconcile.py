@@ -5,7 +5,11 @@ and so one snapshot under READ COMMITTED. It returns one row per account (never-
 with its balance, COALESCE(SUM(entries.amount), 0) and last entry id; the global SUM and
 max(entries.transaction_id) as window aggregates over those rows (entries.account_id is a NOT NULL
 foreign key, so they equal the aggregates over entries, from one scan); the sum of AUTHORIZED
-payment amounts; and now() as as_of. ESCROW's entry sum is its own row's.
+payment amounts and, from the same aggregate, the oldest AUTHORIZED payment's created_at with its age
+as_of - created_at in integer microseconds (D-165), clamped at 0 because the snapshot is taken after
+the transaction's start, so a payment committed in between is visible with created_at after as_of;
+both NULL when none is AUTHORIZED (the CASE keeps the age NULL: GREATEST ignores NULLs, so GREATEST(0, NULL)
+is 0); and now() as as_of. ESCROW's entry sum is its own row's.
 
 evaluate() is pure: per-account drift = balance - entry_sum, the global sum, and escrow drift = ESCROW's
 entry sum - sum of AUTHORIZED amounts. DriftWindows keeps, per account and in memory only (null after
@@ -53,12 +57,12 @@ WITH per_account AS (
   LEFT JOIN entries e ON e.account_id = a.id
   GROUP BY a.id
 ), authorized AS (
-  SELECT COALESCE(SUM(amount), 0) AS authorized_sum FROM payments WHERE status = 'AUTHORIZED'
+  SELECT COALESCE(SUM(amount), 0) AS authorized_sum, MIN(created_at) AS oldest_authorized_created_at FROM payments WHERE status = 'AUTHORIZED'
 )
 SELECT p.id, p.type, p.balance, p.entry_sum, p.last_entry_id,
        SUM(p.entry_sum)           OVER () AS global_sum,
        MAX(p.last_transaction_id) OVER () AS max_transaction_id,
-       au.authorized_sum, now() AS as_of
+       au.authorized_sum, au.oldest_authorized_created_at, CASE WHEN au.oldest_authorized_created_at IS NOT NULL THEN GREATEST(0, (extract(epoch FROM now() - au.oldest_authorized_created_at) * 1000000)::bigint) END AS oldest_authorized_age_us, now() AS as_of
 FROM per_account p CROSS JOIN authorized au
 ORDER BY p.id
 """
@@ -101,6 +105,8 @@ class Evaluation:
     global_sum: Decimal
     escrow_drift: Decimal
     max_transaction_id: int | None
+    oldest_authorized_created_at: datetime | None
+    oldest_authorized_age_us: int | None
 
     @property
     def result(self) -> str:
@@ -129,6 +135,8 @@ def evaluate(rows: Sequence[Mapping]) -> Evaluation:
         global_sum=first["global_sum"],
         escrow_drift=escrow[0]["entry_sum"] - first["authorized_sum"],
         max_transaction_id=first["max_transaction_id"],
+        oldest_authorized_created_at=first["oldest_authorized_created_at"],
+        oldest_authorized_age_us=first["oldest_authorized_age_us"],
     )
 
 
@@ -311,6 +319,7 @@ class Reconciler:
             global_sum=money4(evaluation.global_sum),
             escrow_drift=money4(evaluation.escrow_drift),
             max_transaction_id=evaluation.max_transaction_id,
+            oldest_authorized_created_at=_time(evaluation.oldest_authorized_created_at),
             duration_ms=duration_ms,
             correlation_id=None,
         )
@@ -319,4 +328,5 @@ class Reconciler:
             evaluation.global_sum,
             evaluation.escrow_drift,
             evaluation.result,
+            evaluation.oldest_authorized_age_us,
         )

@@ -108,10 +108,11 @@ EVENT_KEYS: dict[str, frozenset[str]] = {
          "dlq_offset", "correlation_id"}
     ),
     PROCESSOR_TIMEOUT: frozenset({"payment_id", "attempt", "timeout_ms", "correlation_id"}),
-    # Reconciliation (D-114): money as scale-4 strings, times in D-097's format.
+    # Reconciliation (D-114): money as scale-4 strings, times in D-097's format. oldest_authorized_created_at is
+    # null when no payment is AUTHORIZED (D-165).
     RECONCILIATION_COMPLETED: frozenset(
         {"run_id", "as_of", "accounts", "drifted_accounts", "global_sum", "escrow_drift", "max_transaction_id",
-         "duration_ms", "correlation_id"}
+         "oldest_authorized_created_at", "duration_ms", "correlation_id"}
     ),
     DRIFT_DETECTED: frozenset(
         {"run_id", "account_id", "account_type", "balance", "entry_sum", "drift", "last_entry_id", "last_clean_as_of",

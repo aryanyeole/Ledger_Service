@@ -76,6 +76,7 @@ def test_contract():
             "escrow_drift",
             "global_sum",
             "max_transaction_id",
+            "oldest_authorized_created_at",
             "run_id",
         ],
         "drift_detected": [
