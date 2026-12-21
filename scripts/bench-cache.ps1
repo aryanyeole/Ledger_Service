@@ -3,7 +3,8 @@
 The M5 cache benchmark runner (D-146, docs/design/cache-invalidation.md §8). Harness only: no numbers live here.
 
 .DESCRIPTION
-Compose runs postgres, kafka and redis only. Per mode and run, in this order:
+Compose runs postgres, kafka and redis only; the runner refuses to start while Compose's ledger-api or settlement-worker
+is running (D-167). Per mode and run, in this order:
   1. flush Redis (nothing else is reset; every run seeds fresh accounts);
   2. start the ledger-api jar with the mode's settings and wait for /actuator/health UP on the
      management port (D-160; Flyway has migrated):
@@ -372,6 +373,14 @@ function Set-ProcessEnv([hashtable] $values) {
 
 # --- preflight ---
 $credentials = Get-Credentials
+# The bench runs ledger-api and the worker on the host (D-154). Compose's own copies (D-167) would share the database,
+# the topics and the consumer group with them, so the bench refuses to start while either is running.
+$composeApps = @((Compose "list running Compose services" @("ps", "--status", "running", "--services")).Output |
+    ForEach-Object { $_.Trim() } | Where-Object { $_ -in @("ledger-api", "settlement-worker") })
+if ($composeApps.Count -gt 0) {
+    throw ("Compose's " + ($composeApps -join " and ") + $(if ($composeApps.Count -gt 1) { " are" } else { " is" }) + " running: the bench runs its own on the host. " +
+        "Run docker compose stop ledger-api settlement-worker first.")
+}
 Compose "start postgres, kafka and redis" @("up", "-d", "postgres", "kafka", "redis") | Out-Null
 if (-not (Test-PortFree $ApiPort)) { throw "port $ApiPort is in use: stop whatever listens there first" }
 if (-not (Test-PortFree $ManagementPort)) { throw "port $ManagementPort is in use: stop whatever listens there first" }

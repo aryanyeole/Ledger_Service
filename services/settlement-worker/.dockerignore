@@ -1,0 +1,7 @@
+# The image needs only the package source and its pins (D-167).
+*
+!pyproject.toml
+!constraints.txt
+!src/
+**/__pycache__
+**/*.egg-info
