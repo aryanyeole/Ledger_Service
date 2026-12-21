@@ -42,7 +42,7 @@
 | BUG-023 | 2026-12-07 18:16 | M6 | POSTGRES_HOST or WORKER_METRICS_HOST with an empty host label crashes the worker with exit 1 | none (component: settlement-worker) | fixed | 66eb19f (PR #98) |
 | BUG-024 | 2026-12-07 21:00 | M6 | RedisOutageTest.flushed expects a cache miss while the gateway may still be bypassing Redis | none (component: ledger-api tests) | fixed | 24541db (PR #100) |
 | BUG-025 | 2026-12-21 10:54 | M6 | test_reconciliation_lock.py's Redis-back spacing check counts a fail-open run | none (component: settlement-worker tests) | fixed | c59f294 (PR #105) |
-| BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | open | |
+| BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | fixed | 8370917 |
 
 ---
 
@@ -1328,7 +1328,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-026 — test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires
 
 - **Found:** 2026-12-21 11:07 · M6 · BUG-025's fix (`m6/t8b-bug-025-lock-case-4`, uncommitted case (4) changes; case (3) is as on `main`)
-- **Status:** open
+- **Status:** fixed
 - **Component:** settlement-worker tests (`tests/reconciliation/test_reconciliation_lock.py`, case (3))
 - **Property / invariant touched:** none of 1–7.
 - **Symptom:** `test_a_dead_holders_lease_blocks_until_it_expires` failed:
@@ -1342,11 +1342,30 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   From the workers' logs: every worker logged `reconciliation_lock_unavailable` between 18:06:49Z and 18:06:56Z (lease SETs timing out), so most runs failed open. The first lease-holding run after the start was worker 1's run 10 (18:06:55.406Z); the test read the lease (PTTL 2246 ms, expiry about 18:06:58.4Z) and killed worker 1, but worker 1 completed run 22 holding a new lease at 18:06:58.413Z and its last line is at 18:07:00.099Z: the kill (`taskkill /F /T`) landed after the lease it had read expired, so `killed_at` > `expiry` and the skip window `[killed_at, expiry]` was empty.
 - **How detected:** local run for BUG-025's fix on Windows (12th Gen i5-1240P): `pytest tests/unit tests/reconciliation/test_reconciliation_lock.py`, 1 failed, 500 passed in 157.36 s.
 - **Reproduction:** not yet attempted. Expected: delay the kill past the read lease's expiry (a slow `taskkill`, or lease SETs timing out around the read).
+  Done 2026-12-21 11:34: a test-only `time.sleep(TTL_MS / 1000 + 0.5)` (3.5 s, longer than any PTTL) between case (3)'s read and its kill fails it every time, with the same empty window.
 - **Time to diagnose:** about 10 minutes, from the workers' `.out.jsonl` logs.
-- **Root cause (diagnosed, not yet confirmed by a regression test):** case (3) reads the holder's lease, then kills the holder, and assumes the kill happens before that lease expires. Nothing checks it: when the kill is late, the holder renews the lease and the survivors' skips all fall before `killed_at`.
+- **Root cause (confirmed by the regression test):** case (3) reads the holder's lease, then kills the holder, and assumes the kill happens before that lease expires. Nothing checks it: when the kill is late, the holder renews the lease and the survivors' skips all fall before `killed_at`.
 - **Why it wasn't caught earlier:** it needs the read-to-kill time to exceed the remaining PTTL (here about 2.2 s); CI and earlier local runs were faster.
-- **Fix:** pending.
-- **Regression test:** pending.
-- **Decision Log impact:** none expected.
-- **Summary (one sentence):** pending.
+- **Fix:** case (3) kills the worker whose lease-holding run comes first after the start, right after that run. It then reads the lease after the kill, with one MULTI/EXEC GET + PTTL on the test's own connection. The value must name the killed worker: the test host's name, and a pid `taskkill` reports terminating (on Windows the launcher's child, which writes the lease) or the process's own pid elsewhere. PTTL must be at least `MIN_PTTL_MS` = 1500 ms (the 1 s bypass + a 200 ms tick + the 300 ms SET bound). Either failure has a clear message, and there are no retries. Expiry is the host time just before the read was sent, plus PTTL. Before it, each survivor run must be a skip or a fail-open run with its `reconciliation_lock_unavailable` line (BUG-025's rule), with at least one skip; after it, the existing takeover checks. Commit `8370917` on `m6/t8c-bug-026-lock-case-3`.
+- **Regression test:** `test_a_dead_holders_lease_blocks_until_it_expires`, case (3). Red evidence was applied and reverted by `mutate.py` (file restored byte-identical each time).
+  Red (2026-12-21 11:34): the old case (3), with a test-only delay of `TTL_MS / 1000 + 0.5` s between its lease read and the kill:
+  ```
+  RECONCILE_LOCK dead-holder value=22908:d2458798-fae8-438b-b951-2339dd82f2f8 pttlMs=2897 expiryToFirstSurvivorRunMs=3085 survivorSkipsBeforeExpiry=0 failOpen=[]
+  E           AssertionError: the dead holder's lease must still block the survivors
+  E           assert []
+  tests\reconciliation\test_reconciliation_lock.py:278: AssertionError
+  1 failed in 32.58s
+  ```
+  Green (2026-12-21 11:35), the fixed case (3):
+  ```
+  RECONCILE_LOCK dead-holder worker=2 value=10088:b7aa1bfe-03d7-4f65-9d31-f75e14baa2ce pttlMs=2455 killToReadMs=5 expiryToFirstSurvivorRunMs=88 survivorSkipsBeforeExpiry=22 failOpen=[]
+  1 passed in 28.65s
+  ```
+  Green (2026-12-21 11:36), the fixed case (3) with the same 3.5 s delay right before its kill. The worker took the lease again during the delay, so the lease read after the kill was its own; had a survivor taken it, the value check would have failed with its message, not with an empty window:
+  ```
+  RECONCILE_LOCK dead-holder worker=2 value=32324:0e0ec396-b203-4887-900f-aebd75aa832d pttlMs=2018 killToReadMs=4 expiryToFirstSurvivorRunMs=123 survivorSkipsBeforeExpiry=18 failOpen=[]
+  1 passed in 30.99s
+  ```
+- **Decision Log impact:** none.
+- **Summary (one sentence):** A test read a holder's lease and then killed it, assuming the kill would land before that lease expired; it now kills the holder right after its own lease-holding run, then reads the lease after the kill and checks that it is still the dead worker's.
 - **Notes:**
