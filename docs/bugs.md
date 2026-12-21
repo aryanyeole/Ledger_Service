@@ -1308,3 +1308,29 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Decision Log impact:** none expected.
 - **Summary (one sentence):** pending.
 - **Notes:**
+
+### BUG-026 — test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires
+
+- **Found:** 2026-12-21 11:07 · M6 · BUG-025's fix (`m6/t8b-bug-025-lock-case-4`, uncommitted case (4) changes; case (3) is as on `main`)
+- **Status:** open
+- **Component:** settlement-worker tests (`tests/reconciliation/test_reconciliation_lock.py`, case (3))
+- **Property / invariant touched:** none of 1–7.
+- **Symptom:** `test_a_dead_holders_lease_blocks_until_it_expires` failed:
+  ```
+  E           AssertionError: the dead holder's lease must still block the survivors
+  E           assert []
+
+  tests\reconciliation\test_reconciliation_lock.py:277: AssertionError
+  ```
+  Captured: `RECONCILE_LOCK dead-holder value=25912:bea59c8e-df9e-49c4-b665-a75284f71859 pttlMs=2246 expiryToFirstSurvivorRunMs=3357 survivorSkipsBeforeExpiry=0 failOpen=[]`.
+  From the workers' logs: every worker logged `reconciliation_lock_unavailable` between 18:06:49Z and 18:06:56Z (lease SETs timing out), so most runs failed open. The first lease-holding run after the start was worker 1's run 10 (18:06:55.406Z); the test read the lease (PTTL 2246 ms, expiry about 18:06:58.4Z) and killed worker 1, but worker 1 completed run 22 holding a new lease at 18:06:58.413Z and its last line is at 18:07:00.099Z: the kill (`taskkill /F /T`) landed after the lease it had read expired, so `killed_at` > `expiry` and the skip window `[killed_at, expiry]` was empty.
+- **How detected:** local run for BUG-025's fix on Windows (12th Gen i5-1240P): `pytest tests/unit tests/reconciliation/test_reconciliation_lock.py`, 1 failed, 500 passed in 157.36 s.
+- **Reproduction:** not yet attempted. Expected: delay the kill past the read lease's expiry (a slow `taskkill`, or lease SETs timing out around the read).
+- **Time to diagnose:** about 10 minutes, from the workers' `.out.jsonl` logs.
+- **Root cause (diagnosed, not yet confirmed by a regression test):** case (3) reads the holder's lease, then kills the holder, and assumes the kill happens before that lease expires. Nothing checks it: when the kill is late, the holder renews the lease and the survivors' skips all fall before `killed_at`.
+- **Why it wasn't caught earlier:** it needs the read-to-kill time to exceed the remaining PTTL (here about 2.2 s); CI and earlier local runs were faster.
+- **Fix:** pending.
+- **Regression test:** pending.
+- **Decision Log impact:** none expected.
+- **Summary (one sentence):** pending.
+- **Notes:**
