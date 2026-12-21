@@ -7,9 +7,10 @@ nothing bleeds between cases, and stops its workers (exit 0), except the holder 
 
 (1) contention the test creates: one completion within 3 s of the test deleting its own lease, every other worker
 skipping. (2) spacing: consecutive runs' as_of (the DB clock) are a lease period apart, give or take ε = 300 ms, and
-never far more (someone always picks the lease up). (3) a dead holder: its lease still blocks the survivors until it
-expires, then a survivor runs. (4) Redis stopped: every worker runs (fail open), with the 1 s bypass between real
-attempts; after Redis returns, lease-holding runs are spaced again, and a brief pause right after one makes some ticks
+never far more (someone always picks the lease up). (3) a dead holder: the test kills a worker right after its own
+lease-holding run, then reads the lease after the kill (BUG-026): it must still be the dead worker's, with at least
+MIN_PTTL_MS left; until it expires the survivors only skip or fail open, then a survivor runs. (4) Redis stopped:
+every worker runs (fail open), with the 1 s bypass between real attempts; after Redis returns, lease-holding runs are spaced again, and a brief pause right after one makes some ticks
 fail open, each with its reconciliation_lock_unavailable line (BUG-025). The config bound (5) is T12's test_an_invalid_lock_ttl_exits_2.
 
 Clocks: spacing uses as_of (the DB's clock); windows use the workers' own log timestamps (the host's clock), compared
@@ -26,6 +27,7 @@ when a timed-out SET executed late on the server: that late SET holds the key, s
 import contextlib
 import os
 import re
+import socket
 import statistics
 import subprocess
 import time
@@ -46,6 +48,9 @@ INTERVAL_MS = 200
 EPSILON_MS = 300
 SLACK_MS = 1000
 PAUSE_MS = 1000  # > the lease SET's 300 ms bound plus a 200 ms tick, so every worker's next SET times out (BUG-025)
+# The 1 s bypass + a 200 ms tick + the 300 ms SET bound: even a survivor that just failed open makes a real SET attempt
+# while the dead holder's lease is left (BUG-026).
+MIN_PTTL_MS = 1500
 ENV = {
     "RECONCILE_INTERVAL_MS": str(INTERVAL_MS),
     "RECONCILE_LOCK_TTL_MS": str(TTL_MS),
@@ -76,9 +81,18 @@ def _del_lease(rs) -> None:
     _redis(rs, lambda client: client.delete(LEASE_KEY))
 
 
-def _lease(rs) -> tuple[str | None, int]:
+def _lease(rs) -> tuple[str | None, int, datetime]:
+    """(value, PTTL, sent_at): GET and PTTL in one MULTI/EXEC on the test's own connection, so both describe the same
+    key at the same instant, and the host time just before it was sent. The lease expires no earlier than sent_at + PTTL
+    (BUG-026)."""
+
     async def body(client):
-        return await client.get(LEASE_KEY), await client.pttl(LEASE_KEY)
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.get(LEASE_KEY)
+            pipe.pttl(LEASE_KEY)
+            sent_at = _now()
+            value, pttl = await pipe.execute()
+        return value, pttl, sent_at
 
     return _redis(rs, body)
 
@@ -173,14 +187,20 @@ def _clean(workers) -> None:
             assert worker.events(name) == [], f"{name}:\n{worker.diagnostics()}"
 
 
-def _kill_hard(worker) -> None:
+def _kill_hard(worker) -> set[int]:
     """No graceful stop. On Windows the venv's python.exe is a launcher that spawns the real interpreter, so the
-    whole tree is terminated (taskkill /F /T: TerminateProcess); elsewhere SIGKILL (Popen.kill)."""
+    whole tree is terminated (taskkill /F /T: TerminateProcess); elsewhere SIGKILL (Popen.kill). Returns the pids
+    terminated: on Windows from taskkill's output (the launcher's child is the pid in the lease), elsewhere the process's
+    own."""
     if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(worker.process.pid)], capture_output=True, check=False)
+        done = subprocess.run(["taskkill", "/F", "/T", "/PID", str(worker.process.pid)], capture_output=True, text=True,
+                              check=False)
+        pids = {int(pid) for pid in re.findall(r"PID (\d+) \(child process", done.stdout)}
     else:
         worker.process.kill()
+        pids = {worker.process.pid}
     worker.process.wait(timeout=30)
+    return pids
 
 
 def _max_duration_ms(workers) -> int:
@@ -249,31 +269,44 @@ def test_a_dead_holders_lease_blocks_until_it_expires(lock_rs):
     _del_lease(rs)
     with contextlib.ExitStack() as stack:
         workers = _start_workers(rs, "dead-holder", stack)
+        # Kill a worker right after its own lease-holding run, then read the lease it died holding (BUG-026): reading
+        # before the kill assumed the kill would land before that lease expired. No retries.
         after_start = _now()
         first = _wait(lambda: [r for r in _runs(workers, after_start) if r[2]], 60, "a lease-holding run", workers)
         holder_index, _completed, _holding = first[0]
-        value, pttl = _lease(rs)
-        read_at = _now()
-        assert value is not None and 0 < pttl <= TTL_MS, (value, pttl)
-        assert re.fullmatch(rf"[^:]+:\d+:{UUID}", value), value
-        if os.name != "nt":  # on Windows the lease carries the launcher's child pid (see _kill_hard)
-            assert int(value.split(":")[1]) == workers[holder_index].process.pid, (value, holder_index)
-        expiry = read_at + timedelta(milliseconds=pttl)
-
         holder = workers[holder_index]
-        _kill_hard(holder)
+        killed_pids = _kill_hard(holder)
         killed_at = _now()
+        value, pttl, read_at = _lease(rs)
+        expiry = read_at + timedelta(milliseconds=pttl)
+        killed = f"{socket.gethostname()}:{sorted(killed_pids)}"
+        assert (value is not None and re.fullmatch(rf"[^:]+:\d+:{UUID}", value)
+                and value.split(":")[0] == socket.gethostname() and int(value.split(":")[1]) in killed_pids), (
+            f"the lease read after the kill must name the killed worker {holder_index} ({killed}); got {value!r}, "
+            f"PTTL {pttl} ms: the kill landed after its lease expired")
+        assert pttl >= MIN_PTTL_MS, (
+            f"the killed worker's lease had {pttl} ms left when read after the kill; case (3) needs at least "
+            f"{MIN_PTTL_MS} ms so that every survivor makes a real SET attempt before it expires")
+
         survivors = [w for i, w in enumerate(workers) if i != holder_index]
         upper = expiry + timedelta(milliseconds=INTERVAL_MS + _max_duration_ms(workers) + SLACK_MS)
         run = _wait(lambda: [r for r in _runs(survivors, killed_at) if r[2]],
                     (pttl + INTERVAL_MS + SLACK_MS) / 1000 + 30, "a survivor's lease-holding run after the holder died",
                     workers)
         first_run_at = cache_kit.timestamp(run[0][1])
+        _wait(lambda: all(any(cache_kit.timestamp(e) > expiry for e in w.lines()) for w in survivors), 30,
+              "every survivor's logs past the expiry", workers)
         delay = _ms(first_run_at - expiry)
+        before_expiry = _runs(survivors, killed_at, expiry)
         skipped_before_expiry = _events(survivors, "reconciliation_skipped", killed_at, expiry)
-        print(f"RECONCILE_LOCK dead-holder value={value.split(':', 1)[1]} pttlMs={pttl} "
-              f"expiryToFirstSurvivorRunMs={delay:.0f} survivorSkipsBeforeExpiry={len(skipped_before_expiry)} "
+        print(f"RECONCILE_LOCK dead-holder worker={holder_index} value={value.split(':', 1)[1]} pttlMs={pttl} "
+              f"killToReadMs={_ms(read_at - killed_at):.0f} expiryToFirstSurvivorRunMs={delay:.0f} "
+              f"survivorSkipsBeforeExpiry={len(skipped_before_expiry)} "
               f"failOpen={_fail_open_report(survivors, _runs(survivors, killed_at, first_run_at))}")
+        # Before the expiry each survivor run is a skip, or a fail-open run with its reconciliation_lock_unavailable
+        # line (BUG-025's rule); at least one skip.
+        assert not [r for r in before_expiry if r[2]], (
+            "a survivor ran holding the lease before the dead holder's lease expired", before_expiry)
         assert skipped_before_expiry, "the dead holder's lease must still block the survivors"
         assert first_run_at >= expiry - timedelta(milliseconds=EPSILON_MS), (first_run_at, expiry)
         assert first_run_at <= upper, (first_run_at, upper)
