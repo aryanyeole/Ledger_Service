@@ -1,9 +1,10 @@
 """The reconciliation lock proof (D-144, D-115, D-116; docs/design/cache-invalidation.md §1.3, §5 rows 2d and 4d, §7).
 
 Several real workers (LEDGER_TEST_LEASE_WORKERS, default 3) share one Postgres and one Redis (lock_rs), each with
-REDIS_URL, RECONCILE_INTERVAL_MS=200, RECONCILE_LOCK_TTL_MS=3000 and DB timeouts at the bound (2 x 1000 + 1000). Each
-worker has its own fresh consumer group (D-123; no records flow). Every case starts by deleting the lease key, so
-nothing bleeds between cases, and stops its workers (exit 0), except the holder case (3) kills.
+REDIS_URL, RECONCILE_INTERVAL_MS=200, RECONCILE_LOCK_TTL_MS=3000 (case (3): 10000, BUG-027) and DB timeouts at the
+bound (2 x 1000 + 1000). Each worker has its own fresh consumer group (D-123; no records flow). Every case starts by
+deleting the lease key, so nothing bleeds between cases, and stops its workers (exit 0), except the holder case (3)
+kills.
 
 (1) contention the test creates: one completion within 3 s of the test deleting its own lease, every other worker
 skipping. (2) spacing: consecutive runs' as_of (the DB clock) are a lease period apart, give or take ε = 300 ms, and
@@ -24,6 +25,11 @@ that run_id. A lease SET that times out (the 300 ms bound; seen on a loaded mach
 claims. Cases (1)-(3) assert exclusivity over lease-holding runs only. The lower bound on their spacing stays exact even
 when a timed-out SET executed late on the server: that late SET holds the key, so every other worker's attempt is
 "held" until its server-side PX ends, and the lease-holding runs stay a PX apart.
+
+Failures: every case ends with no reconciliation_failed, processing_failed or drift_detected. Case (4) has one
+exception: a worker that hadn't connected before Redis stopped may log Transient reconciliation_failed events, inside
+the outage or on its first run after Redis returned, before its first completed run. Those first-connect timeouts are
+reported, not failed on (BUG-028).
 """
 
 import contextlib
@@ -54,6 +60,10 @@ PAUSE_MS = 1000  # > the lease SET's 300 ms bound plus a 200 ms tick, so every w
 # The 1 s bypass + a 200 ms tick + the 300 ms SET bound: even a survivor that just failed open makes a real SET attempt
 # while the dead holder's lease is left (BUG-026).
 MIN_PTTL_MS = 1500
+# Case (3)'s lease (BUG-027): the holder must die with at least MIN_PTTL_MS of it left. At TTL_MS that left about 1.4 s
+# for noticing the run and the hard kill, and a taskkill /F /T took longer; 10 s leaves about 8.4 s. Still within
+# D-144's bound with this module's DB settings (>= 2 x 1000 + 1000 = 3000 ms).
+DEAD_HOLDER_TTL_MS = 10_000
 ENV = {
     "RECONCILE_INTERVAL_MS": str(INTERVAL_MS),
     "RECONCILE_LOCK_TTL_MS": str(TTL_MS),
@@ -100,7 +110,7 @@ def _lease(rs) -> tuple[str | None, int, datetime]:
     return _redis(rs, body)
 
 
-def _start_workers(rs, label: str, stack: contextlib.ExitStack) -> list:
+def _start_workers(rs, label: str, stack: contextlib.ExitStack, ttl_ms: int = TTL_MS) -> list:
     workers = []
     for index in range(WORKERS):
         group = fresh_group(rs, f"lock-{label}-{index}-{uuid.uuid4().hex[:6]}")
@@ -110,13 +120,13 @@ def _start_workers(rs, label: str, stack: contextlib.ExitStack) -> list:
                 bootstrap_servers=rs.kafka.bootstrap_servers,
                 group=group,
                 log_dir=rs.log_dir,
-                extra_env={"REDIS_URL": rs.redis.url, **ENV},
+                extra_env={"REDIS_URL": rs.redis.url, **ENV, "RECONCILE_LOCK_TTL_MS": str(ttl_ms)},
             )
         )
         workers.append(worker)
     for worker in workers:
         started = worker.wait_for("worker_started")
-        assert (started["reconcile_lease"], started["reconcile_lock_ttl_ms"]) == ("on", TTL_MS), worker.diagnostics()
+        assert (started["reconcile_lease"], started["reconcile_lock_ttl_ms"]) == ("on", ttl_ms), worker.diagnostics()
     return workers
 
 
@@ -184,26 +194,60 @@ def _stop_all(workers) -> None:
             assert worker.stop() == 0, worker.diagnostics()
 
 
-def _clean(workers) -> None:
-    for worker in workers:
+def _clean(workers, allowed: frozenset[tuple[int, int]] = frozenset()) -> None:
+    """No reconciliation_failed, processing_failed or drift_detected from any worker. The only exceptions are the
+    reconciliation_failed events listed in allowed as (worker index, run_id); only case (4) passes any (BUG-028)."""
+    for index, worker in enumerate(workers):
         for name in ("reconciliation_failed", "processing_failed", "drift_detected"):
-            assert worker.events(name) == [], f"{name}:\n{worker.diagnostics()}"
+            found = worker.events(name)
+            if name == "reconciliation_failed":
+                found = [e for e in found if (index, e["run_id"]) not in allowed]
+            assert found == [], f"{name}:\n{worker.diagnostics()}"
 
 
-def _kill_hard(worker) -> set[int]:
+def _first_connect_failures(workers, stopping_at: datetime, ended_at: datetime) -> list[tuple[int, int, str, str]]:
+    """(worker, run_id, error, timestamp) for each reconciliation_failed that case (4) reports instead of failing on
+    (BUG-028). A worker that had not completed a run before Redis stopped makes its first Postgres connect while every
+    worker fails open, and on a loaded machine that connect can exceed its bound (WORKER_DB_COMMAND_TIMEOUT_MS). The
+    result is a Transient reconciliation_failed, designed behaviour (D-114). An event is listed only if:
+    - its error_class is Transient;
+    - it comes before that worker's first completed run, so the worker hadn't connected (nor completed a run before
+      Redis stopped);
+    - it falls inside the outage window, or is that worker's first run after Redis returned."""
+    out = []
+    for index, worker in enumerate(workers):
+        completed = [cache_kit.timestamp(e) for e in worker.events("reconciliation_completed")]
+        first_completed = min(completed, default=None)
+        if first_completed is not None and first_completed < stopping_at:
+            continue
+        executed = worker.events("reconciliation_completed") + worker.events("reconciliation_failed")
+        first_after = min((e["run_id"] for e in executed if cache_kit.timestamp(e) > ended_at), default=None)
+        for event in worker.events("reconciliation_failed"):
+            at = cache_kit.timestamp(event)
+            if (event["error_class"] == "Transient" and (first_completed is None or at < first_completed)
+                    and (stopping_at <= at <= ended_at or event["run_id"] == first_after)):
+                out.append((index, event["run_id"], event["error"], at.isoformat()))
+    return out
+
+
+def _kill_hard(worker) -> tuple[set[int], datetime, float]:
     """No graceful stop. On Windows the venv's python.exe is a launcher that spawns the real interpreter, so the
     whole tree is terminated (taskkill /F /T: TerminateProcess); elsewhere SIGKILL (Popen.kill). Returns the pids
-    terminated: on Windows from taskkill's output (the launcher's child is the pid in the lease), elsewhere the process's
-    own."""
+    terminated (on Windows from taskkill's output: the launcher's child is the pid in the lease; elsewhere the process's
+    own), when the kill was issued, and how long the kill call took in ms (taskkill's run, or Popen.kill) (BUG-027)."""
+    issued_at = _now()
+    started = time.perf_counter()
     if os.name == "nt":
         done = subprocess.run(["taskkill", "/F", "/T", "/PID", str(worker.process.pid)], capture_output=True, text=True,
                               check=False)
+        took_ms = (time.perf_counter() - started) * 1000
         pids = {int(pid) for pid in re.findall(r"PID (\d+) \(child process", done.stdout)}
     else:
         worker.process.kill()
+        took_ms = (time.perf_counter() - started) * 1000
         pids = {worker.process.pid}
     worker.process.wait(timeout=30)
-    return pids
+    return pids, issued_at, took_ms
 
 
 def _max_duration_ms(workers) -> int:
@@ -271,25 +315,32 @@ def test_a_dead_holders_lease_blocks_until_it_expires(lock_rs):
     rs = lock_rs
     _del_lease(rs)
     with contextlib.ExitStack() as stack:
-        workers = _start_workers(rs, "dead-holder", stack)
+        workers = _start_workers(rs, "dead-holder", stack, DEAD_HOLDER_TTL_MS)
         # Kill a worker right after its own lease-holding run, then read the lease it died holding (BUG-026): reading
         # before the kill assumed the kill would land before that lease expired. No retries.
         after_start = _now()
         first = _wait(lambda: [r for r in _runs(workers, after_start) if r[2]], 60, "a lease-holding run", workers)
-        holder_index, _completed, _holding = first[0]
+        seen_at = _now()
+        holder_index, completed, _holding = first[0]
         holder = workers[holder_index]
-        killed_pids = _kill_hard(holder)
+        killed_pids, kill_issued_at, kill_ms = _kill_hard(holder)
         killed_at = _now()
         value, pttl, read_at = _lease(rs)
         expiry = read_at + timedelta(milliseconds=pttl)
+        # The kill's timing (BUG-027): when the lease-holding run completed (its log line) and was seen, when the kill
+        # was issued, how long the kill call took, when the process had exited, and the read's time and PTTL.
+        timing = (f"runAt={cache_kit.timestamp(completed).isoformat()} seenAt={seen_at.isoformat()} "
+                  f"killIssuedAt={kill_issued_at.isoformat()} "
+                  f"{'taskkillMs' if os.name == 'nt' else 'sigkillMs'}={kill_ms:.0f} exitedAt={killed_at.isoformat()} "
+                  f"readAt={read_at.isoformat()} pttlMs={pttl}")
         killed = f"{socket.gethostname()}:{sorted(killed_pids)}"
         assert (value is not None and re.fullmatch(rf"[^:]+:\d+:{UUID}", value)
                 and value.split(":")[0] == socket.gethostname() and int(value.split(":")[1]) in killed_pids), (
             f"the lease read after the kill must name the killed worker {holder_index} ({killed}); got {value!r}, "
-            f"PTTL {pttl} ms: the kill landed after its lease expired")
+            f"PTTL {pttl} ms: the kill landed after its lease expired; {timing}")
         assert pttl >= MIN_PTTL_MS, (
             f"the killed worker's lease had {pttl} ms left when read after the kill; case (3) needs at least "
-            f"{MIN_PTTL_MS} ms so that every survivor makes a real SET attempt before it expires")
+            f"{MIN_PTTL_MS} ms so that every survivor makes a real SET attempt before it expires; {timing}")
 
         survivors = [w for i, w in enumerate(workers) if i != holder_index]
         upper = expiry + timedelta(milliseconds=INTERVAL_MS + _max_duration_ms(workers) + SLACK_MS)
@@ -302,8 +353,9 @@ def test_a_dead_holders_lease_blocks_until_it_expires(lock_rs):
         delay = _ms(first_run_at - expiry)
         before_expiry = _runs(survivors, killed_at, expiry)
         skipped_before_expiry = _events(survivors, "reconciliation_skipped", killed_at, expiry)
-        print(f"RECONCILE_LOCK dead-holder worker={holder_index} value={value.split(':', 1)[1]} pttlMs={pttl} "
-              f"killToReadMs={_ms(read_at - killed_at):.0f} expiryToFirstSurvivorRunMs={delay:.0f} "
+        print(f"RECONCILE_LOCK dead-holder worker={holder_index} value={value.split(':', 1)[1]} "
+              f"ttlMs={DEAD_HOLDER_TTL_MS} {timing} killToReadMs={_ms(read_at - killed_at):.0f} "
+              f"expiryToFirstSurvivorRunMs={delay:.0f} "
               f"survivorSkipsBeforeExpiry={len(skipped_before_expiry)} "
               f"failOpen={_fail_open_report(survivors, _runs(survivors, killed_at, first_run_at))}")
         # Before the expiry each survivor run is a skip, or a fail-open run with its reconciliation_lock_unavailable
@@ -327,6 +379,7 @@ def test_with_redis_stopped_every_worker_runs_then_spacing_returns(lock_rs):
     with contextlib.ExitStack() as stack:
         workers = _start_workers(rs, "redis-down", stack)
         _wait(lambda: _events(workers, "reconciliation_completed"), 60, "a first run", workers)
+        stopping_at = _now()
         container.stop(timeout=0)
         stopped_at = _now()
         try:
@@ -384,7 +437,11 @@ def test_with_redis_stopped_every_worker_runs_then_spacing_returns(lock_rs):
         assert any(cls is not None for _i, _run_id, cls in fail_open), ("the pause made no lease SET time out", fail_open)
         assert min(gaps) >= TTL_MS - EPSILON_MS, gaps
         _stop_all(workers)
-    _clean(workers)
+    # Only a worker that hadn't connected yet may fail, and only Transient, inside the outage or on its first run after
+    # Redis returned (BUG-028). Those failures are reported here; anything else still fails _clean.
+    first_connect = _first_connect_failures(workers, stopping_at, ended_at)
+    print(f"RECONCILE_LOCK redis-down firstConnectFailures(worker, runId, error, at)={first_connect}")
+    _clean(workers, frozenset((index, run_id) for index, run_id, _error, _at in first_connect))
 
 
 # (6)
