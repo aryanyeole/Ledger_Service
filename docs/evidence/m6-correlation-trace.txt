@@ -1,0 +1,37 @@
+correlation id: a68e699a-881a-40e1-a197-654031e796cb
+HEAD: 38cff61f52ce (working tree clean at start: yes)
+run at: 2026-12-22T06:07:28Z
+payment: fc1e35e8-9a0f-4ca5-834b-ce0f16184927  status: SETTLED
+
+=== 1. docker compose logs ledger-api settlement-worker: lines with correlation_id = a68e699a-881a-40e1-a197-654031e796cb, by timestamp ===
+{"timestamp":"2026-12-22T06:07:40.393856Z","level":"info","service":"ledger-api","version":"38cff61f52ce","correlation_id":"a68e699a-881a-40e1-a197-654031e796cb","event":"request_completed","method":"POST","route":"/v1/payments","status":201,"duration_ms":44}
+{"payment_id": "fc1e35e8-9a0f-4ca5-834b-ce0f16184927", "decision": "APPROVED", "attempt": 1, "correlation_id": "a68e699a-881a-40e1-a197-654031e796cb", "topic": "ledger.payments.v1", "partition": 0, "offset": 43797, "event": "processor_called", "level": "info", "timestamp": "2026-12-22T06:07:40.612397Z", "service": "settlement-worker", "version": "38cff61f52ce"}
+{"timestamp":"2026-12-22T06:07:40.613068Z","level":"info","service":"ledger-api","version":"38cff61f52ce","correlation_id":"a68e699a-881a-40e1-a197-654031e796cb","event":"outbox_published","event_id":"6c70dd2e-d025-45ef-b822-220cbf0521aa","event_type":"payment.authorized","topic":"ledger.payments.v1","partition":0,"offset":43797}
+{"transaction_id": 176252, "lock_wait_ms": 10, "event_id": "6c70dd2e-d025-45ef-b822-220cbf0521aa", "payment_id": "fc1e35e8-9a0f-4ca5-834b-ce0f16184927", "correlation_id": "a68e699a-881a-40e1-a197-654031e796cb", "topic": "ledger.payments.v1", "partition": 0, "offset": 43797, "event": "payment_settled", "level": "info", "timestamp": "2026-12-22T06:07:40.642873Z", "service": "settlement-worker", "version": "38cff61f52ce"}
+{"timestamp":"2026-12-22T06:07:40.836184Z","level":"info","service":"ledger-api","version":"38cff61f52ce","correlation_id":"a68e699a-881a-40e1-a197-654031e796cb","event":"outbox_published","event_id":"919ecd4d-e13e-400b-b31b-4e7200912a9f","event_type":"payment.settled","topic":"ledger.payments.v1","partition":0,"offset":43798}
+
+=== versions: each service's version field next to git rev-parse --short=12 HEAD ===
+ledger-api          3 lines  version 38cff61f52ce  HEAD 38cff61f52ce  match
+settlement-worker   2 lines  version 38cff61f52ce  HEAD 38cff61f52ce  match
+
+=== 2. Kafka record at ledger.payments.v1 partition 0 offset 43797 (kafka-console-consumer, print.headers=true) ===
+Partition:0	Offset:43797	correlation_id:a68e699a-881a-40e1-a197-654031e796cb	fc1e35e8-9a0f-4ca5-834b-ce0f16184927	{"event_id":"6c70dd2e-d025-45ef-b822-220cbf0521aa","event_type":"payment.authorized","version":1,"occurred_at":"2026-12-22T06:07:40.359123Z","correlation_id":"a68e699a-881a-40e1-a197-654031e796cb","data":{"fee":"0.72","amount":"25.00","payment_id":"fc1e35e8-9a0f-4ca5-834b-ce0f16184927","customer_account_id":1076,"merchant_account_id":1077}}
+Processed a total of 1 messages
+
+=== 3. transactions rows for payment fc1e35e8-9a0f-4ca5-834b-ce0f16184927 (psql, read-only session) ===
+   id   |       kind        |              reference               |            correlation_id            |          created_at           
+--------+-------------------+--------------------------------------+--------------------------------------+-------------------------------
+ 176251 | PAYMENT_AUTHORIZE | fc1e35e8-9a0f-4ca5-834b-ce0f16184927 | a68e699a-881a-40e1-a197-654031e796cb | 2026-12-22 06:07:40.359123+00
+ 176252 | PAYMENT_SETTLE    | fc1e35e8-9a0f-4ca5-834b-ce0f16184927 | a68e699a-881a-40e1-a197-654031e796cb | 2026-12-22 06:07:40.613002+00
+(2 rows)
+
+=== checks ===
+PASS working tree clean at start: 0 uncommitted change(s)
+PASS POST /v1/payments 201, X-Correlation-Id echoed: status 201, echoed a68e699a-881a-40e1-a197-654031e796cb
+PASS payment SETTLED: status SETTLED
+PASS ledger-api lines carry version = HEAD: 3 lines, versions 38cff61f52ce, HEAD 38cff61f52ce
+PASS settlement-worker lines carry version = HEAD: 2 lines, versions 38cff61f52ce, HEAD 38cff61f52ce
+PASS one outbox_published line for payment.authorized: 1 lines
+PASS worker lines at the relay's coordinates: relay ledger.payments.v1/0/43797 event 6c70dd2e-d025-45ef-b822-220cbf0521aa
+PASS record: header and envelope correlation_id, event_id, key: partition 0 offset 43797
+PASS two rows carry the id; the settle row is the worker's transaction_id: psql exit 0; payment_settled transaction_id 176252
