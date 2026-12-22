@@ -47,6 +47,7 @@
 | BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
 | BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 5433db4 (PR #113) |
 | BUG-030 | 2026-12-21 20:49 | M6 | slo:error_ratio:rate7d{slo="write_latency"} is negative (−0.444) after ledger-api restarts hide a counter reset | none (component: infra/prometheus rules, D-170) | fixed | c1f7d65 (PR #114) |
+| BUG-032 | 2026-12-22 14:59 | M6 | ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | open | — |
 
 ---
 
@@ -1562,3 +1563,29 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Summary (one sentence):** A restarted ledger-api whose counters were back at their old values by the first scrape hid their resets from rate() while the good bucket's reset was counted, so write_latency's error ratio went negative (−0.444 over 7 days, a 6 h burn rate of −100); every SLO error ratio is now clamped to [0, 1], burn rates to ≥ 0 and the budget to ≤ 1 (D-185), with the remaining approximation bounded and documented.
 - **Notes:**
   - 2026-12-21 20:54: after a second check-dashboard run (which recreates ledger-api through observability-smoke.ps1, another 5 payments), a burn-alert window is affected too. Instant queries at 2026-12-22T03:54:41Z: `slo:error_ratio:rate6h{slo="write_latency"}` -1, `slo:burn_rate:rate6h{slo="write_latency"}` -99.99999999999991 (SLOSlowBurn reads the 6h window), `slo:error_budget_remaining:ratio7d{slo="write_latency"}` 56.55555555555553. The 5m, 30m and 1h write_latency series were NaN (no write traffic in those windows). `min_over_time(slo:error_ratio:rate6h{slo="settlement_timeliness"}[7d])` was 0: no negative settlement_timeliness value seen in the retained 6h series. T12's screenshot (`docs/evidence/m6-dashboard.png`, from this run) shows these values in the SLO panel.
+
+### BUG-032 — ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1)
+
+- **Found:** 2026-12-22 14:59 · M6 · during BUG-031's PR #117 (branch `m6/t14b-bug-031-lease-self-skip`)
+- **Status:** open
+- **Property / invariant touched:** P2 proof evidence (the D-067 tripwire for a serialized harness; per-test floor D-106, re-derived by BUG-029 to 2).
+- **Symptom:** The ledger-api job failed on the D-067 tripwire: round 1 saw 1 request reach the server before the first completed, against BUG-029's floor of 2.
+  ```
+  [ERROR]   ConcurrentIdempotentTransferTest.lambda$hundredIdenticalTransfersCreateOneTransaction$0:78->round:168 [round 1: requests that arrived at the server before the first completed (was 1)]
+  [ERROR] Tests run: 807, Failures: 1, Errors: 0, Skipped: 0
+  ```
+  The test's own report lines from the same run:
+  ```
+  CONCURRENCY real config processors=4 maxHeapMB=3926 hikari.maximumPoolSize=10 tomcat.maxThreads=200 tomcat.minSpareThreads=10 tomcat.keepAliveTimeout=60000 tomcat.maxKeepAliveRequests=100 rounds=1
+  CONCURRENCY real warmup serverArrivedBeforeFirstCompletion=7 requests=100 arrivalSpreadMs=58 connections=92 clientSentBeforeFirst=52 peakInFlight=92
+  CONCURRENCY real round=1 processors=4 serverArrivedBeforeFirstCompletion=1 requests=100 arrivalSpreadMs=65 reusedConnections=92/92 clientSentBeforeFirst=26 peakInFlight=28 transactions=1 distinctBodies=1 statuses={201=100}
+  ```
+- **How detected:** CI on PR #117, head c43f359. Run 51176848452, attempt 1, job `ledger-api` 158060990458, failed at 2026-12-22T21:43:53Z (14:43 Phoenix). Runner image ubuntu-24.04 version 20261129.29.1; `RUNNER_CPU cpu="Intel(R) Xeon(R) 6975P-C" logical_cpus=4`. The PR changes no ledger-api code: it touches the settlement-worker's config and tests, docker-compose.yml and docs. The settlement-worker and observability jobs in the same run passed.
+- **Reproduction:**
+  ```powershell
+  cd services\ledger-api; .\mvnw.cmd test "-Dtest=ConcurrentIdempotentTransferTest"
+  # CI: re-run job ledger-api of run 51176848452. Seen once, so far, at this floor.
+  ```
+- **Root cause:** not yet diagnosed. Observations from this run: the round's report line shows transactions=1, distinctBodies=1 and 100 × 201; the client had sent 26 requests before the first completed (clientSentBeforeFirst=26), peak in-flight 28, but 1 reached the server's arrival filter before the owner's request finished. The warm-up round saw 7.
+- **Fix:** not yet.
+- **Regression test:** not yet.
