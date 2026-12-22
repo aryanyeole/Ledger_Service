@@ -1,5 +1,5 @@
 """The worker's configuration, from the environment (D-081, D-085, D-091, D-108, D-109, D-111, D-112, D-113,
-D-114, D-125, D-129, D-137, D-144, D-148, D-152, D-159, D-180).
+D-114, D-125, D-129, D-137, D-144, D-148, D-152, D-159, D-180, D-187).
 
 Names follow .env.example where it has them. Anything invalid is a ConfigError, and the worker
 refuses to start (exit 2). The password is never part of an error message or the repr.
@@ -39,6 +39,10 @@ FAULT_POINTS = (
 INVALIDATION_ON = "on"
 INVALIDATION_OFF = "off"
 INVALIDATION_NO_REDIS = "no_redis"
+
+# The every-tick range's margin below RECONCILE_INTERVAL_MS (D-187, BUG-031): the holder's next lease attempt must
+# reach Redis this long after its own lease expired, whatever the clocks.
+LEASE_MARGIN_MS = 1000
 
 _TOPIC_NAME = re.compile(r"[a-zA-Z0-9._-]{1,249}")
 # Labels of 1-63 characters: Python's IDNA encoder raises a plain UnicodeError on an empty or longer one. "_" is
@@ -283,17 +287,28 @@ class Config:
         if invalidation not in ("0", "1"):
             raise ConfigError(f"WORKER_BALANCE_INVALIDATION must be 0 or 1, was {invalidation!r}")
         # Reconciliation lease (D-144): only while it's active (REDIS_URL and RECONCILE_INTERVAL_MS both set) is
-        # RECONCILE_LOCK_TTL_MS read, defaulting to the interval, and it must outlive a run that the DB timeouts cut
-        # off: connect (command timeout) + statement + client slack (command timeout, D-114). Inactive, it's ignored.
+        # RECONCILE_LOCK_TTL_MS read, defaulting to interval x 11 // 12 (D-187), and it must outlive a run that the
+        # DB timeouts cut off: connect (command timeout) + statement + client slack (command timeout, D-114).
+        # Inactive, it's ignored.
         lock_ttl = None
         reconcile_statement_timeout = integer("RECONCILE_STATEMENT_TIMEOUT_MS", "30000", 1, 600_000)
         if redis_url is not None and reconcile_interval is not None:
-            lock_ttl = integer("RECONCILE_LOCK_TTL_MS", str(reconcile_interval), 1, 86_400_000)
+            lock_ttl = integer("RECONCILE_LOCK_TTL_MS", str(reconcile_interval * 11 // 12), 1, 86_400_000)
             needed = 2 * command_timeout_ms + reconcile_statement_timeout
             if lock_ttl < needed:
                 raise ConfigError(
                     f"RECONCILE_LOCK_TTL_MS ({lock_ttl}) must be at least 2 x WORKER_DB_COMMAND_TIMEOUT_MS "
                     f"({command_timeout_ms}) + RECONCILE_STATEMENT_TIMEOUT_MS ({reconcile_statement_timeout}) = {needed}"
+                )
+            # D-187 (BUG-031): every-tick (the holder's next attempt always comes after its own lease expired) or
+            # lease-paced (the lease sets the pace); in between, the holder races its own lease's expiry.
+            every_tick_max = reconcile_interval - LEASE_MARGIN_MS
+            lease_paced_min = 2 * reconcile_interval
+            if every_tick_max < lock_ttl < lease_paced_min:
+                raise ConfigError(
+                    f"RECONCILE_LOCK_TTL_MS ({lock_ttl}) must be at most RECONCILE_INTERVAL_MS ({reconcile_interval}) "
+                    f"- {LEASE_MARGIN_MS} = {every_tick_max} (every tick) or at least 2 x RECONCILE_INTERVAL_MS = "
+                    f"{lease_paced_min} (lease-paced); in between, the holder races its own lease's expiry"
                 )
 
         return cls(

@@ -548,14 +548,15 @@ def test_host_rejected(name, field, raw):
 
 
 # RECONCILE_LOCK_TTL_MS (D-144): read only while the lease is active (REDIS_URL and RECONCILE_INTERVAL_MS both set),
-# default = the interval, and at least 2 x WORKER_DB_COMMAND_TIMEOUT_MS + RECONCILE_STATEMENT_TIMEOUT_MS.
+# default = interval x 11 // 12 (D-187), and at least 2 x WORKER_DB_COMMAND_TIMEOUT_MS + RECONCILE_STATEMENT_TIMEOUT_MS.
 LEASE = {"REDIS_URL": "redis://localhost:6379", "RECONCILE_INTERVAL_MS": "60000"}
 
 
-def test_the_lock_ttl_defaults_to_the_interval_while_the_lease_is_active():
+def test_the_lock_ttl_defaults_to_eleven_twelfths_of_the_interval_while_the_lease_is_active():
     config = Config.from_env(_env(**LEASE))
-    assert (config.reconcile_lease, config.reconcile_lock_ttl_ms) == (True, 60000)
-    assert Config.from_env(_env(**LEASE, RECONCILE_LOCK_TTL_MS="90000")).reconcile_lock_ttl_ms == 90000
+    assert (config.reconcile_lease, config.reconcile_lock_ttl_ms) == (True, 55000)
+    assert Config.from_env(_env(**LEASE, RECONCILE_LOCK_TTL_MS="52000")).reconcile_lock_ttl_ms == 52000
+    assert Config.from_env(_env(**LEASE, RECONCILE_LOCK_TTL_MS="150000")).reconcile_lock_ttl_ms == 150000
 
 
 def test_the_lock_ttl_bound_accepts_equality_and_refuses_one_below():
@@ -572,8 +573,8 @@ def test_the_lock_ttl_bound_accepts_equality_and_refuses_one_below():
 
 
 def test_the_default_lock_ttl_below_the_bound_is_refused():
-    # Defaults: 2 x 10000 + 30000 = 50000 > a 1000 ms interval.
-    with pytest.raises(ConfigError, match=r"RECONCILE_LOCK_TTL_MS \(1000\)"):
+    # Defaults: 2 x 10000 + 30000 = 50000 > 1000 x 11 // 12 = 916, the default for a 1000 ms interval.
+    with pytest.raises(ConfigError, match=r"RECONCILE_LOCK_TTL_MS \(916\)"):
         Config.from_env(_env(REDIS_URL="redis://localhost:6379", RECONCILE_INTERVAL_MS="1000"))
 
 
@@ -602,9 +603,34 @@ def test_an_invalid_lock_ttl_exits_2():
         assert name in lines[0]["error"]
 
 
+# D-187 (BUG-031): alongside the floor, the TTL is every-tick (<= interval - 1000 ms) or lease-paced (>= 2 x interval);
+# in between the holder races its own lease's expiry, so it's refused, naming both values.
+def test_the_lock_ttl_is_every_tick_or_lease_paced_and_refused_between():
+    assert Config.from_env(_env(**LEASE, RECONCILE_LOCK_TTL_MS="59000")).reconcile_lock_ttl_ms == 59000
+    assert Config.from_env(_env(**LEASE, RECONCILE_LOCK_TTL_MS="120000")).reconcile_lock_ttl_ms == 120000
+    for ttl in ("59001", "60000", "119999"):
+        with pytest.raises(ConfigError) as caught:
+            Config.from_env(_env(**LEASE, RECONCILE_LOCK_TTL_MS=ttl))
+        message = str(caught.value)
+        assert f"RECONCILE_LOCK_TTL_MS ({ttl})" in message, message
+        assert "RECONCILE_INTERVAL_MS (60000)" in message, message
+
+
+def test_a_lock_ttl_equal_to_the_interval_exits_2():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("FAULT_", "FAKE_", "WORKER_", "RECONCILE_", "REDIS_"))}
+    env.update(_env(WORKER_METRICS_PORT="0", REDIS_URL="redis://localhost:6379", RECONCILE_INTERVAL_MS="60000",
+                    RECONCILE_LOCK_TTL_MS="60000"))
+    result = subprocess.run([sys.executable, "-m", "settlement_worker"], capture_output=True, text=True, env={**env, "GIT_SHA": GIT_SHA}, timeout=30)
+    assert result.returncode == 2, result.stdout + result.stderr
+    lines = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [line["event"] for line in lines] == ["config_invalid"], lines
+    assert "RECONCILE_LOCK_TTL_MS (60000)" in lines[0]["error"], lines[0]
+    assert "RECONCILE_INTERVAL_MS (60000)" in lines[0]["error"], lines[0]
+
+
 @pytest.mark.parametrize(
     "overrides, lease, ttl",
-    [({}, "off", None), ({"RECONCILE_INTERVAL_MS": "60000"}, "off", None), (LEASE, "on", 60000)],
+    [({}, "off", None), ({"RECONCILE_INTERVAL_MS": "60000"}, "off", None), (LEASE, "on", 55000)],
 )
 def test_worker_started_reports_the_lease(overrides, lease, ttl):
     config = Config.from_env(_env(WORKER_CONSUMER_GROUP="g", **overrides))

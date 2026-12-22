@@ -124,9 +124,9 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092  # the INTERNAL listener
       REDIS_URL: redis://redis:6379  # the container address: not a secret, so a literal (D-167)
       # The one Compose worker reconciles (D-114); the lease TTL is >= 2 x 10 000 + 30 000 = 50 000 with the default
-      # timeouts (D-144).
+      # timeouts (D-144) and in the every-tick range, <= 60 000 - 1000 (D-187, BUG-031).
       RECONCILE_INTERVAL_MS: "60000"
-      RECONCILE_LOCK_TTL_MS: "60000"
+      RECONCILE_LOCK_TTL_MS: "55000"
       # 0.0.0.0 inside the container so Prometheus can scrape it over the Compose network (T10); not published.
       WORKER_METRICS_HOST: 0.0.0.0
       WORKER_METRICS_PORT: "8000"
