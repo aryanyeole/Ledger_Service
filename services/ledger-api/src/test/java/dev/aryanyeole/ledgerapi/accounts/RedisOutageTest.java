@@ -394,8 +394,8 @@ class RedisOutageTest {
 			assertThat(run.responses().stream().map((r) -> new String(r.body(), StandardCharsets.UTF_8)).distinct())
 				.as("100 byte-identical bodies")
 				.hasSize(1);
-			assertThat(overlap.arrivedBeforeFirstCompletion()).as("server overlap (requests=%d)", overlap.requests())
-				.isGreaterThanOrEqualTo(ConcurrentRequestHarness.UNCALIBRATED_SERVER_OVERLAP_FLOOR);
+			// Server overlap is report-only (D-188): printed in the REDIS_OUTAGE burst line above, never
+			// asserted; the gate against a serialized harness is CheckThenInsertIdempotencyTest (D-133).
 		}
 		finally {
 			side.shutdownNow();

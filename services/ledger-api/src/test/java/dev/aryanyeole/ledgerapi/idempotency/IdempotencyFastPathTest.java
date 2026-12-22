@@ -185,9 +185,8 @@ class IdempotencyFastPathTest {
 			.containsExactly(Map.entry(201, (long) ConcurrentRequestHarness.THREADS));
 		assertThat(transfersOn(a)).as("%s wave 1 transactions", context).isEqualTo(1);
 		assertThat(distinct(wave1)).as("%s wave 1 distinct bodies", context).hasSize(1);
-		assertThat(server.arrivedBeforeFirstCompletion()).as("%s wave 1 server overlap (requests=%d)", context,
-				server.requests())
-			.isGreaterThanOrEqualTo(ConcurrentRequestHarness.UNCALIBRATED_SERVER_OVERLAP_FLOOR);
+		// Server overlap is report-only (D-188): printed in the wave 1 line above, never asserted; the gate
+		// against a serialized harness is CheckThenInsertIdempotencyTest (D-133).
 		assertThat(d1.get(ReadResult.HIT) + d1.get(ReadResult.MISS) + d1.get(ReadResult.BYPASS))
 			.as("%s wave 1 hit + miss + bypass", context)
 			.isEqualTo(ConcurrentRequestHarness.THREADS);

@@ -40,15 +40,6 @@ import dev.aryanyeole.ledgerapi.api.EdgeProbe;
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = EdgeProbe.API_KEYS_PROPERTY)
 class ConcurrentIdempotentPaymentTest {
 
-	// D-106 tripwire floor = max(2, floor(0.6 x CI min)) over this test's own CI history, 4-processor
-	// ubuntu-24.04 runners. Re-derived after BUG-014 (a miss at 2 against the earlier floor of 6, which
-	// came from n = 35, minimum 11, PR #37): n = 125, every retained run attempt from run 39212739781
-	// (2026-10-19, the test's first CI run) to 2026-11-17, 94 runs. Minimum 2 (run 43970789309
-	// attempt 1, BUG-014), next lowest 6 (run 41762981604 attempt 1), so 2. The per-attempt history is
-	// docs/evidence/bug-014-payment-overlap-history.txt. A miss is logged as a bug and the floor
-	// re-derived from the full history.
-	private static final int MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION = 2;
-
 	@LocalServerPort
 	int port;
 
@@ -136,10 +127,9 @@ class ConcurrentIdempotentPaymentTest {
 		KeyRow keyRow = LedgerTestSupport.keyRow(this.dataSource, EdgeProbe.CLIENT_ID, key).orElseThrow();
 		assertThat(keyRow.statusCode()).as("%s: stored status", context).isEqualTo(201);
 		assertThat(keyRow.responseBody()).as("%s: stored response_body::text", context).isEqualTo(onlyBody);
-		assertThat(server.arrivedBeforeFirstCompletion())
-			.as("%s: requests that arrived at the server before the first completed (was %d)", context,
-					server.arrivedBeforeFirstCompletion())
-			.isGreaterThanOrEqualTo(MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION);
+		// Server overlap is report-only (D-188): printed in the round line above, never asserted. The gate
+		// against a serialized harness is negativecontrols/CheckThenInsertIdempotencyTest (D-133), in the
+		// same suite run; a single proof run alone carries no overlap evidence. Client metrics: report-only.
 	}
 
 	private static long funded(ConcurrentRequestHarness harness) {
