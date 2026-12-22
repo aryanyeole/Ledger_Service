@@ -44,27 +44,6 @@ function Get-Prom([string] $path) {
     if ($r.status -ne "success") { throw "GET $path failed" }
     return $r.data
 }
-function Get-Tree([string] $promql) {
-    $r = Invoke-RestMethod -TimeoutSec 15 -Method Post -Uri ($Prometheus + "/api/v1/parse_query") -Body @{ query = $promql }
-    if ($r.status -ne "success") { throw "parse_query failed: $promql" }
-    return $r.data
-}
-# Every selector name in a parse_query tree.
-function Get-SelectorNames($node) {
-    $names = New-Object System.Collections.Generic.List[string]
-    $stack = New-Object System.Collections.Stack
-    $stack.Push($node)
-    while ($stack.Count -gt 0) {
-        $n = $stack.Pop()
-        if ($null -eq $n) { continue }
-        if ($n -is [System.Array]) { foreach ($x in $n) { $stack.Push($x) }; continue }
-        if ($n -isnot [System.Management.Automation.PSCustomObject]) { continue }
-        if (($n.type -eq "vectorSelector" -or $n.type -eq "matrixSelector") -and $n.name) { $names.Add([string] $n.name) }
-        foreach ($p in $n.PSObject.Properties) { $stack.Push($p.Value) }
-    }
-    return @($names | Sort-Object -Unique)
-}
-function Get-FamilyName([string] $name) { return ($name -replace "_(total|bucket|count|sum|created)$", "") }
 
 $exitCode = 1
 $step = "recreate prometheus"
