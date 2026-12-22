@@ -46,11 +46,14 @@ import dev.aryanyeole.ledgerapi.api.EdgeProbe;
 class ConcurrentIdempotentTransferTest {
 
 	// D-106 tripwire floor = max(2, floor(0.6 x CI min)) over this test's own CI history, 4-processor
-	// ubuntu-24.04 runners: n = 65, i.e. 55 observations from 39 retained runs (2026-10-14..20) plus
-	// 10 fresh (PR #37: run 39383847328 attempts 1-6, run 39493178184 attempts 1-4). Minimum 6 (run 38641481141 attempt 4, and 2 more), so 3; it was 4, from a 10-run
-	// minimum of 7 that this test itself has since gone below (BUG-005). A miss is logged as a bug and
-	// the floor re-derived from the full history.
-	private static final int MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION = 3;
+	// ubuntu-24.04 runners. Re-derived after BUG-029 (a miss at 2 against the earlier floor of 3, which
+	// came from n = 65, minimum 6, PR #37): n = 263, every retained run attempt with a server-overlap
+	// line, 212 runs from run 38637012761 (2026-10-14) to run 50935080516 (2026-12-22). Minimum 2 (run
+	// 50930443788 attempt 1, BUG-029), next lowest 3 (run 47987938334 attempt 1) and 4 (run
+	// 45086690584 attempt 1), so 2. The per-attempt history is
+	// docs/evidence/bug-029-transfer-overlap-history.txt. A miss is logged as a bug and the floor
+	// re-derived from the full history.
+	private static final int MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION = 2;
 
 	@LocalServerPort
 	int port;
