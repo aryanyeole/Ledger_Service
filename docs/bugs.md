@@ -1505,7 +1505,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - **History:** 263 observations, every retained run attempt with a server-overlap line, read per attempt (`gh run view <run> --attempt <n> --log`, BUG-013): 212 runs from run 38637012761 (2026-10-14) to run 50935080516 (2026-12-22). min 2 (this run), then 3, 4, 5, 5; median 16; max 63. On this run's image (20261129.29.1): n 62, min 2, then 3. Five attempts on 2026-10-14 ran the test before the server-arrival measurement existed and have no value. Per-attempt list: `docs/evidence/bug-029-transfer-overlap-history.txt`.
   - **Floor:** max(2, ⌊0.6 × 2⌋) = 2, recorded with n, the minimum and the runs beside the constant.
   - **Hardware:** the ledger-api job now prints its runner's CPU model before `./mvnw -B verify` (`RUNNER_CPU cpu="…" logical_cpus=N`), so a future miss names its hardware (CI-runner-hardware open issue).
-  - **Commits:** on `m6/t11b-bug-029-transfer-overlap-floor` (see below).
+  - **Commits:** `5433db4` (floor, history, CI CPU step, docs) on `m6/t11b-bug-029-transfer-overlap-floor`.
 - **Regression test:** `ConcurrentIdempotentTransferTest` (`services/ledger-api/src/test/java/dev/aryanyeole/ledgerapi/`).
   - **Red before:** CI run 50930443788 attempt 1 (`720548d`, PR #112): overlap 2 < floor 3. A floor calibration can't be reproduced on demand; locally (i5-1240P, 16 logical CPUs) the round reads 100.
   - **Green after:** this PR's CI (see below). No synthetic test.
