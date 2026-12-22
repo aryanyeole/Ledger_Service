@@ -533,13 +533,15 @@ def ledger_api(
     relay_bootstrap: str | None = None,
     redis_url: str | None = None,
     extra_args: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ):
     """The jar in server mode on 127.0.0.1 with one test API key (D-103).
 
     relay_bootstrap None: the outbox relay is off. Otherwise it runs on its 200 ms schedule against
     that broker (D-104). redis_url None: both Redis caches are off; otherwise they use that Redis,
     which must belong to this stack's database alone (D-138). extra_args are appended to the command
-    line last. Only the key's SHA-256 reaches the jar
+    line last. env, when given, is applied over jar_env() (e.g. the e2e stack's GIT_SHA, D-172). Only the
+    key's SHA-256 reaches the jar
     (D-049); the key itself stays in this process and is never printed. The jar's output goes to a
     file, shown only on failure.
     """
@@ -549,7 +551,7 @@ def ledger_api(
     log_path = log_dir / "ledger-api.log"
     command = server_command(database, jar, port, management_port, key_hash, relay_bootstrap, redis_url, extra_args)
     with open(log_path, "wb") as log:
-        process = subprocess.Popen(command, env=jar_env(), stdout=log, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(command, env={**jar_env(), **(env or {})}, stdout=log, stderr=subprocess.STDOUT)
     base_url = f"http://127.0.0.1:{port}"
     try:
         _wait_for_health(
