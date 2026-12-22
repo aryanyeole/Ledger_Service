@@ -2,7 +2,7 @@
   "data": {
     "alerts": [
       {
-        "activeAt": "2026-12-22T16:57:50.846726402Z",
+        "activeAt": "2026-12-22T23:50:20.846726402Z",
         "annotations": {
           "description": "Prometheus can't scrape settlement-worker:8000. Payments stay AUTHORIZED and reconciliation stops; ReconciliationStale co-fires.",
           "summary": "settlement-worker is down"
@@ -17,7 +17,7 @@
         "value": "0e+00"
       },
       {
-        "activeAt": "2026-12-22T16:59:50.846726402Z",
+        "activeAt": "2026-12-22T23:52:15.846726402Z",
         "annotations": {
           "description": "The settlement-worker group's derived lag has been above 0 for 3 m and isn't shrinking; the worker is dead, stuck or falling behind (D-166).",
           "summary": "settlement lag isn't draining"
@@ -30,7 +30,7 @@
         "value": "5e+00"
       },
       {
-        "activeAt": "2026-12-22T16:57:50.846726402Z",
+        "activeAt": "2026-12-22T23:50:20.846726402Z",
         "annotations": {
           "description": "Either no worker has reconciliation enabled (absent() also fires while the worker is down, alongside SettlementWorkerDown) or no run has completed in 3 x max(lease TTL, interval) (D-165).",
           "summary": "no reconciliation run is completing"

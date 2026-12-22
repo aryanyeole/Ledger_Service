@@ -45,7 +45,7 @@ Result: **PASS**. Times on Prometheus's clock: instrument check, not a measureme
 
 - Warm-up: 10 accounts, 30 balance reads, 30 rejected writes (400 x20, 404 x10).
 - Workload: 2 deposits, 1 transfer, 5 payments of 10.00 with the worker running.
-- Workload done at 2026-12-22T16:34:59.019Z; checked 120 s later.
+- Workload done at 2026-12-22T23:46:33.688Z; checked 120 s later.
 
 Checks:
 
@@ -61,15 +61,15 @@ Checks:
 Result: **PASS**. Every time below is on Prometheus's clock: instrument check, not a measurement.
 
 - **Fault:** `docker compose kill settlement-worker`, then 5 payments of 10.00 authorized
-- **Injection time:** 2026-12-22T16:57:42.937Z (Prometheus `time()` just before injecting)
-- First authorize at +0.5 s after the injection; payments 5b828d6a-d6e0-4386-9ed5-c25916f4b69f, 3d504a5c-d5ec-43d9-9f9d-5104d4d3b723, cd8ae4fb-512d-46ba-86aa-f39d1cd0f57e, 893bee12-1454-4212-988d-2e61ec1e0551, 3c9378ed-dafc-4ce2-9ed7-99591c2802e0.
-- **Recovery:** `docker compose start settlement-worker`; the derived lag drains to 0 and the 5 payments reach SETTLED, at +199.2 s after the injection
+- **Injection time:** 2026-12-22T23:50:11.878Z (Prometheus `time()` just before injecting)
+- First authorize at +0.4 s after the injection; payments a8ed97a4-e055-460f-ba2f-5e4c917a4606, 1e9aacec-4a95-466c-8e5b-5b2bde00152b, 2eced244-1784-4755-a6af-480a0a3b42e9, 51011297-78d2-4d2b-9ce3-0695af8c72e5, 507ebb79-3fef-4dca-9ec3-84c039a3e315.
+- **Recovery:** `docker compose start settlement-worker`; the derived lag drains to 0 and the 5 payments reach SETTLED, at +196.2 s after the injection
 
 | Alert | Set | Start point t0 | Bound (alerts.md) + 10 s margin | First firing sample | Within | Last firing sample |
 |---|---|---|---|---|---|---|
-| SettlementWorkerDown | expected | 2026-12-22T16:57:42.937Z (+0.0 s) | 5 + 5 + 5 + 30 = 45 s from the kill; 45.0 + 10 = 55.0 s | 2026-12-22T16:58:20.846Z (+37.9 s after t0) | yes | 2026-12-22T17:01:05.846Z (+3.7 s after recovery) |
-| ReconciliationStale | expected | 2026-12-22T16:57:42.937Z (+0.0 s) | absent() branch, the series stale from the first failed scrape: 0 + 5 + 5 + 5 + 60 = 75 s from the kill; 75.0 + 10 = 85.0 s | 2026-12-22T16:58:50.846Z (+67.9 s after t0) | yes | 2026-12-22T17:01:05.846Z (+3.7 s after recovery) |
-| SettlementLagNotDraining | expected | 2026-12-22T16:59:43.423Z (+120.5 s) | lag above 0 for 2 m from the first authorize, then 0 + 5 + 5 + 5 + 60 = 75 s; 75.0 + 10 = 85.0 s | 2026-12-22T17:00:50.846Z (+67.4 s after t0) | yes | 2026-12-22T17:01:10.846Z (+8.7 s after recovery) |
+| SettlementWorkerDown | expected | 2026-12-22T23:50:11.878Z (+0.0 s) | 5 + 5 + 5 + 30 = 45 s from the kill; 45.0 + 10 = 55.0 s | 2026-12-22T23:50:50.846Z (+39.0 s after t0) | yes | 2026-12-22T23:53:30.846Z (+2.8 s after recovery) |
+| ReconciliationStale | expected | 2026-12-22T23:50:11.878Z (+0.0 s) | absent() branch, the series stale from the first failed scrape: 0 + 5 + 5 + 5 + 60 = 75 s from the kill; 75.0 + 10 = 85.0 s | 2026-12-22T23:51:20.846Z (+69.0 s after t0) | yes | 2026-12-22T23:53:30.846Z (+2.8 s after recovery) |
+| SettlementLagNotDraining | expected | 2026-12-22T23:52:12.327Z (+120.4 s) | lag above 0 for 2 m from the first authorize, then 0 + 5 + 5 + 5 + 60 = 75 s; 75.0 + 10 = 85.0 s | 2026-12-22T23:53:15.846Z (+63.5 s after t0) | yes | 2026-12-22T23:53:35.846Z (+7.8 s after recovery) |
 | SLOFastBurn{slo=settlement_timeliness} | allowed | | | did not fire | | |
 | SLOSlowBurn{slo=settlement_timeliness} | allowed | | | did not fire | | |
 
@@ -82,21 +82,21 @@ Checks:
 - PASS worker-down: alerts JSON and screenshot saved: 3 alerts; 1920x2560 PNG
 - PASS worker-down: the payments settled: 5 of 5 SETTLED
 - PASS worker-down: derived lag drained to 0: ledger:settlement_lag:sum = 0
-- PASS SettlementWorkerDown within bound: first firing sample +37.9 s after t0; bound 45.0 s + 10 s margin = 55.0 s
-- PASS ReconciliationStale within bound: first firing sample +67.9 s after t0; bound 75.0 s + 10 s margin = 85.0 s
-- PASS SettlementLagNotDraining within bound: first firing sample +67.4 s after t0; bound 75.0 s + 10 s margin = 85.0 s
-- PASS SettlementWorkerDown stopped firing: last firing sample +3.7 s after recovery (deadline 60 s)
-- PASS ReconciliationStale stopped firing: last firing sample +3.7 s after recovery (deadline 120 s)
-- PASS SettlementLagNotDraining stopped firing: last firing sample +8.7 s after recovery (deadline 180 s)
+- PASS SettlementWorkerDown within bound: first firing sample +39.0 s after t0; bound 45.0 s + 10 s margin = 55.0 s
+- PASS ReconciliationStale within bound: first firing sample +69.0 s after t0; bound 75.0 s + 10 s margin = 85.0 s
+- PASS SettlementLagNotDraining within bound: first firing sample +63.5 s after t0; bound 75.0 s + 10 s margin = 85.0 s
+- PASS SettlementWorkerDown stopped firing: last firing sample +2.8 s after recovery (deadline 60 s)
+- PASS ReconciliationStale stopped firing: last firing sample +2.8 s after recovery (deadline 120 s)
+- PASS SettlementLagNotDraining stopped firing: last firing sample +7.8 s after recovery (deadline 180 s)
 - PASS worker-down: no alert outside the expected and allowed sets: fired in the window: ReconciliationStale, SettlementLagNotDraining, SettlementWorkerDown
 - PASS worker-down: LedgerDrift never fired: range query over the drill window
 
-`/api/v1/alerts` while firing, at 2026-12-22T17:00:56.020Z (excerpt; full response: `docs/evidence/m6-drill-worker-down-alerts.json`):
+`/api/v1/alerts` while firing, at 2026-12-22T23:53:21.827Z (excerpt; full response: `docs/evidence/m6-drill-worker-down-alerts.json`):
 
 ```json
-{"labels": {"alertname": "ReconciliationStale", "severity": "warning"}, "state": "firing", "activeAt": "2026-12-22T16:57:50.846726402Z", "value": "1e+00"}
-{"labels": {"alertname": "SettlementLagNotDraining", "severity": "critical"}, "state": "firing", "activeAt": "2026-12-22T16:59:50.846726402Z", "value": "5e+00"}
-{"labels": {"alertname": "SettlementWorkerDown", "instance": "settlement-worker:8000", "job": "settlement-worker", "severity": "critical"}, "state": "firing", "activeAt": "2026-12-22T16:57:50.846726402Z", "value": "0e+00"}
+{"labels": {"alertname": "ReconciliationStale", "severity": "warning"}, "state": "firing", "activeAt": "2026-12-22T23:50:20.846726402Z", "value": "1e+00"}
+{"labels": {"alertname": "SettlementLagNotDraining", "severity": "critical"}, "state": "firing", "activeAt": "2026-12-22T23:52:15.846726402Z", "value": "5e+00"}
+{"labels": {"alertname": "SettlementWorkerDown", "instance": "settlement-worker:8000", "job": "settlement-worker", "severity": "critical"}, "state": "firing", "activeAt": "2026-12-22T23:50:20.846726402Z", "value": "0e+00"}
 ```
 
 ![worker-down dashboard while firing](../evidence/m6-drill-worker-down.png)
@@ -230,26 +230,35 @@ Checks:
 <!-- drill:drift -->
 ### 5. Drift (D-117's technique)
 
-Result: **FAIL**. Every time below is on Prometheus's clock: instrument check, not a measurement.
+Result: **PASS**. Every time below is on Prometheus's clock: instrument check, not a measurement.
 
 - **Fault:** as settlement_worker (a grant it holds, D-117), `UPDATE accounts SET balance = balance + 1.00` on the drill's own customer account, without an entry
-- **Injection time:** 2026-12-22T16:40:19.023Z (Prometheus `time()` just before injecting)
-- Account 18: balance 100.0000 before; one row updated (UPDATE ... RETURNING returned 1 row).
-- No reconciliation_completed line with drift after the injection was found; the bound has no run duration added.
-- **Recovery:** the reverse UPDATE; the balance is back to its value before the drill, at +90.4 s after the injection
+- **Injection time:** 2026-12-22T23:48:34.273Z (Prometheus `time()` just before injecting)
+- Account 17: balance 100.0000 before; one row updated (UPDATE ... RETURNING returned 1 row).
+- Detecting run: as_of 2026-12-22T23:48:59.450688Z, drifted_accounts 1, duration_ms 4 (added to the bound).
+- **Recovery:** the reverse UPDATE; the balance is back to its value before the drill, at +44.3 s after the injection
 
 | Alert | Set | Start point t0 | Bound (alerts.md) + 10 s margin | First firing sample | Within | Last firing sample |
 |---|---|---|---|---|---|---|
-| LedgerDrift | expected | n/a | the next run: 60 + 5 + 5 + 5 = 75 s plus the detecting run's duration; 75.0 + 10 = 85.0 s | not fired | **no** | n/a |
+| LedgerDrift | expected | 2026-12-22T23:48:34.273Z (+0.0 s) | the next run: 60 + 5 + 5 + 5 = 75 s plus the detecting run's duration; 75.0 + 10 = 85.0 s | 2026-12-22T23:49:05.846Z (+31.6 s after t0) | yes | 2026-12-22T23:50:00.846Z (+42.3 s after recovery) |
 
 Allowed, and why: none.
 
-Alerts with a firing sample between the injection and the end of the drill (range query): none.
+Alerts with a firing sample between the injection and the end of the drill (range query): ``LedgerDrift``.
 
 Checks:
 
+- PASS drift: alerts JSON and screenshot saved: 1 alerts; 1920x2560 PNG
 - PASS drift: repaired: balance after the reverse UPDATE 100.0000, before the drill 100.0000
-- FAIL LedgerDrift fired: not firing within its bound + margin
-- PASS LedgerDrift stopped firing: last firing sample none after recovery (deadline 120 s)
-- PASS drift: no alert outside the expected and allowed sets: fired in the window: none
+- PASS LedgerDrift within bound: first firing sample +31.6 s after t0; bound 75.0 s + 10 s margin = 85.0 s
+- PASS LedgerDrift stopped firing: last firing sample +42.3 s after recovery (deadline 120 s)
+- PASS drift: no alert outside the expected and allowed sets: fired in the window: LedgerDrift
+
+`/api/v1/alerts` while firing, at 2026-12-22T23:49:11.650Z (excerpt; full response: `docs/evidence/m6-drill-drift-alerts.json`):
+
+```json
+{"labels": {"alertname": "LedgerDrift", "instance": "settlement-worker:8000", "job": "settlement-worker", "severity": "critical"}, "state": "firing", "activeAt": "2026-12-22T23:49:05.846726402Z", "value": "1e+00"}
+```
+
+![drift dashboard while firing](../evidence/m6-drill-drift.png)
 <!-- /drill:drift -->
