@@ -1,0 +1,29 @@
+# Derived series the alerts use instead of raw ones that can mislead (D-169). Evaluated every 5 s (D-168).
+groups:
+  - name: ledger-recording
+    rules:
+      # D-166's derived consumer lag, the same text as scripts\compose-common.ps1's Get-DerivedLagExpr: the group's lag
+      # where the exporter reports it >= 0, otherwise end - oldest offset (what the worker reads after resetting to
+      # earliest, D-081). Covers a partition with no commit (raw -1) and a topic the exporter skips (no commit at all).
+      - record: ledger:settlement_lag:partition
+        expr: >-
+          max by (topic, partition) (kafka_consumergroup_lag{consumergroup="settlement-worker"} >= 0)
+          or on (topic, partition)
+          (kafka_topic_partition_current_offset{topic="ledger.payments.v1"} - kafka_topic_partition_oldest_offset{topic="ledger.payments.v1"})
+      - record: ledger:settlement_lag:sum
+        expr: sum(ledger:settlement_lag:partition)
+
+      # Reconciliation freshness per instance (D-165): a run completed within 2 x max(lease TTL, interval). Only instances
+      # exporting ledger_reconciliation_interval_seconds (reconciliation enabled) get these series, so a disabled
+      # worker's last-completed timestamp of 0 never counts.
+      - record: ledger:reconciliation_freshness_bound:seconds
+        expr: >-
+          2 * (ledger_reconciliation_lease_ttl_seconds > ledger_reconciliation_interval_seconds
+          or ledger_reconciliation_interval_seconds)
+      - record: ledger:reconciliation_age:seconds
+        expr: >-
+          time() - ledger_reconciliation_last_completed_timestamp_seconds
+          and on (instance, job) ledger_reconciliation_interval_seconds
+      # 1 while fresh, 0 while stale; alerts join on (instance, job) with == 1.
+      - record: ledger:reconciliation_fresh:bool
+        expr: ledger:reconciliation_age:seconds < bool on (instance, job) ledger:reconciliation_freshness_bound:seconds

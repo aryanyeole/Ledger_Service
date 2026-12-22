@@ -45,6 +45,7 @@
 | BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | fixed | 8370917 (PR #106) |
 | BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | fixed | 1e31def (PR #107) |
 | BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
+| BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | open | — |
 
 ---
 
@@ -1472,3 +1473,36 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Decision Log impact:** none.
 - **Summary (one sentence):** Case (4) failed on a designed Transient failure, the first Postgres connect timing out for a worker that hadn't connected before Redis stopped; it now reports such failures and still fails on any other.
 - **Notes:**
+
+---
+
+### BUG-029 — ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2)
+
+- **Found:** 2026-12-21 17:12 · M6 · Task T11 · branch `m6/t11-rules-slos-alerts`
+- **Status:** open
+- **Property / invariant touched:** P2 proof evidence (the tripwire for a serialized harness, D-067; per-test floor D-106). The correctness assertions passed.
+- **Symptom:** The ledger-api job failed on the D-067 tripwire. The floor is `MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION = 3`; the run saw 2.
+  ```
+  [ERROR]   ConcurrentIdempotentTransferTest.lambda$hundredIdenticalTransfersCreateOneTransaction$0:75->round:165 [round 1: requests that arrived at the server before the first completed (was 2)]
+  [ERROR] Tests run: 807, Failures: 1, Errors: 0, Skipped: 0
+  ```
+  The test's own report lines from the same run:
+  ```
+  CONCURRENCY real config processors=4 maxHeapMB=3996 hikari.maximumPoolSize=10 tomcat.maxThreads=200 tomcat.minSpareThreads=10 tomcat.keepAliveTimeout=60000 tomcat.maxKeepAliveRequests=100 rounds=1
+  CONCURRENCY real warmup serverArrivedBeforeFirstCompletion=18 requests=100 arrivalSpreadMs=56 connections=77 clientSentBeforeFirst=75 peakInFlight=78
+  CONCURRENCY real round=1 processors=4 serverArrivedBeforeFirstCompletion=2 requests=100 arrivalSpreadMs=59 reusedConnections=77/77 clientSentBeforeFirst=54 peakInFlight=67 transactions=1 distinctBodies=1 statuses={201=100}
+  ```
+- **How detected:** CI on PR #112 (M6 T11), head 720548d. Run 50930443788, attempt 1, job `ledger-api` 157221183037, failed at 2026-12-22T00:01:04Z (17:01 Phoenix). Runner image ubuntu-24.04 version 20261129.29.1; the job logs processors=4 but not the CPU model. The PR changes no ledger-api code: it touches infra/prometheus, scripts, docs and a new CI job. The settlement-worker and observability jobs in the same run passed.
+- **Reproduction:**
+  ```powershell
+  cd services\ledger-api; .\mvnw.cmd test "-Dtest=ConcurrentIdempotentTransferTest"
+  # CI: re-run job ledger-api of run 50930443788. Seen once, so far, on CI.
+  ```
+- **Time to diagnose:**
+- **Root cause:**
+- **Why it wasn't caught earlier:**
+- **Fix:**
+- **Regression test:**
+- **Decision Log impact:**
+- **Summary (one sentence):**
+- **Notes:** Related: BUG-003 and BUG-005 (server-overlap floor misses; BUG-005's fix gave each tripwire test its own floor from its CI history, D-106: this test's is 3). In the same round, every correctness assertion passed: one transaction, one distinct body, 100 × 201.

@@ -1,0 +1,156 @@
+# The three SLOs of D-170 over a 7-day rolling window. SLI error ratio = bad / valid events over each window;
+# burn rate = error ratio / (1 - objective); 7-day budget remaining = 1 - the 7-day burn rate.
+#   write_availability (SLO-1, 99.9%): valid = POST /v1/deposits, /v1/transfers, /v1/payments responses except 400, 401,
+#     404, 409 and 422; bad = 5xx. No 5xx series at all counts as 0 bad (or vector(0)).
+#   write_latency (SLO-2, 99%): valid = 2xx responses from those routes; good = the le="0.25" bucket (D-162).
+#   settlement_timeliness (SLO-3, 99%): valid = settlement_authorize_to_terminal_seconds observations, both outcomes
+#     (D-182); good = the le="30.0" bucket. prometheus_client writes float labels, so it is "30.0", not "30".
+# With no valid events a ratio is 0/0 = NaN, and no burn alert compares true against NaN.
+# The 5m-6h windows feed the burn alerts and evaluate every 5 s; the 7-day rules feed no alert and evaluate every 60 s
+# in their own group (D-169).
+groups:
+  - name: slo
+    rules:
+      - record: slo:objective:ratio
+        labels:
+          slo: write_availability
+        expr: vector(0.999)
+      - record: slo:objective:ratio
+        labels:
+          slo: write_latency
+        expr: vector(0.99)
+      - record: slo:objective:ratio
+        labels:
+          slo: settlement_timeliness
+        expr: vector(0.99)
+      - record: slo:error_ratio:rate5m
+        labels:
+          slo: write_availability
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"5.."}[5m])) or vector(0))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status!~"400|401|404|409|422"}[5m]))
+      - record: slo:error_ratio:rate5m
+        labels:
+          slo: write_latency
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[5m]))
+          - sum(rate(http_server_requests_seconds_bucket{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2..", le="0.25"}[5m])))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[5m]))
+      - record: slo:error_ratio:rate5m
+        labels:
+          slo: settlement_timeliness
+        expr: |-
+          (sum(rate(settlement_authorize_to_terminal_seconds_count[5m]))
+          - sum(rate(settlement_authorize_to_terminal_seconds_bucket{le="30.0"}[5m])))
+          /
+          sum(rate(settlement_authorize_to_terminal_seconds_count[5m]))
+      - record: slo:error_ratio:rate30m
+        labels:
+          slo: write_availability
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"5.."}[30m])) or vector(0))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status!~"400|401|404|409|422"}[30m]))
+      - record: slo:error_ratio:rate30m
+        labels:
+          slo: write_latency
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[30m]))
+          - sum(rate(http_server_requests_seconds_bucket{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2..", le="0.25"}[30m])))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[30m]))
+      - record: slo:error_ratio:rate30m
+        labels:
+          slo: settlement_timeliness
+        expr: |-
+          (sum(rate(settlement_authorize_to_terminal_seconds_count[30m]))
+          - sum(rate(settlement_authorize_to_terminal_seconds_bucket{le="30.0"}[30m])))
+          /
+          sum(rate(settlement_authorize_to_terminal_seconds_count[30m]))
+      - record: slo:error_ratio:rate1h
+        labels:
+          slo: write_availability
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"5.."}[1h])) or vector(0))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status!~"400|401|404|409|422"}[1h]))
+      - record: slo:error_ratio:rate1h
+        labels:
+          slo: write_latency
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[1h]))
+          - sum(rate(http_server_requests_seconds_bucket{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2..", le="0.25"}[1h])))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[1h]))
+      - record: slo:error_ratio:rate1h
+        labels:
+          slo: settlement_timeliness
+        expr: |-
+          (sum(rate(settlement_authorize_to_terminal_seconds_count[1h]))
+          - sum(rate(settlement_authorize_to_terminal_seconds_bucket{le="30.0"}[1h])))
+          /
+          sum(rate(settlement_authorize_to_terminal_seconds_count[1h]))
+      - record: slo:error_ratio:rate6h
+        labels:
+          slo: write_availability
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"5.."}[6h])) or vector(0))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status!~"400|401|404|409|422"}[6h]))
+      - record: slo:error_ratio:rate6h
+        labels:
+          slo: write_latency
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[6h]))
+          - sum(rate(http_server_requests_seconds_bucket{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2..", le="0.25"}[6h])))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[6h]))
+      - record: slo:error_ratio:rate6h
+        labels:
+          slo: settlement_timeliness
+        expr: |-
+          (sum(rate(settlement_authorize_to_terminal_seconds_count[6h]))
+          - sum(rate(settlement_authorize_to_terminal_seconds_bucket{le="30.0"}[6h])))
+          /
+          sum(rate(settlement_authorize_to_terminal_seconds_count[6h]))
+      - record: slo:burn_rate:rate5m
+        expr: slo:error_ratio:rate5m / on (slo) (1 - slo:objective:ratio)
+      - record: slo:burn_rate:rate30m
+        expr: slo:error_ratio:rate30m / on (slo) (1 - slo:objective:ratio)
+      - record: slo:burn_rate:rate1h
+        expr: slo:error_ratio:rate1h / on (slo) (1 - slo:objective:ratio)
+      - record: slo:burn_rate:rate6h
+        expr: slo:error_ratio:rate6h / on (slo) (1 - slo:objective:ratio)
+
+  - name: slo-7d
+    interval: 60s
+    rules:
+      - record: slo:error_ratio:rate7d
+        labels:
+          slo: write_availability
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"5.."}[7d])) or vector(0))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status!~"400|401|404|409|422"}[7d]))
+      - record: slo:error_ratio:rate7d
+        labels:
+          slo: write_latency
+        expr: |-
+          (sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[7d]))
+          - sum(rate(http_server_requests_seconds_bucket{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2..", le="0.25"}[7d])))
+          /
+          sum(rate(http_server_requests_seconds_count{method="POST", uri=~"/v1/(deposits|transfers|payments)", status=~"2.."}[7d]))
+      - record: slo:error_ratio:rate7d
+        labels:
+          slo: settlement_timeliness
+        expr: |-
+          (sum(rate(settlement_authorize_to_terminal_seconds_count[7d]))
+          - sum(rate(settlement_authorize_to_terminal_seconds_bucket{le="30.0"}[7d])))
+          /
+          sum(rate(settlement_authorize_to_terminal_seconds_count[7d]))
+      - record: slo:burn_rate:rate7d
+        expr: slo:error_ratio:rate7d / on (slo) (1 - slo:objective:ratio)
+      - record: slo:error_budget_remaining:ratio7d
+        expr: 1 - slo:burn_rate:rate7d

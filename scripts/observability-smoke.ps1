@@ -9,7 +9,7 @@ Run scripts\compose-smoke.ps1 first: it builds the images and starts ledger-api 
    environment, overriding .env; the key is never printed), recreates ledger-api with it, and starts prometheus,
    grafana and kafka-exporter (docker compose up -d --wait).
 3. Every Prometheus target is up (/api/v1/targets); any that isn't is named with its last error.
-4. Lag while the worker is dead: with the worker running, creates a customer and a merchant, deposits 100.00 and waits
+4. Lag while the worker is dead: with the worker running, creates a customer and a merchant, deposits 100.00, transfers 1.00 and waits
    for the derived lag (D-166: the raw lag where >= 0, else end - oldest) to sum to 0. docker compose stop settlement-worker,
    authorizes N payments of 2.00 (only authorizes reach the topic while the worker is stopped), and the derived lag
    sums to N in Prometheus with kafka_consumergroup_members = 0. docker compose start settlement-worker: it
@@ -133,6 +133,8 @@ try {
     $customer = Invoke-Api "POST" "/v1/accounts" @{ name = "obs-customer-$suffix"; type = "CUSTOMER" } $apiKey.Key
     $merchant = Invoke-Api "POST" "/v1/accounts" @{ name = "obs-merchant-$suffix"; type = "MERCHANT" } $apiKey.Key
     Invoke-Api "POST" "/v1/deposits" @{ account_id = $customer.account_id; amount = "100.00" } $apiKey.Key | Out-Null
+    # One transfer, so all three write routes the SLO rules read (D-170) have series for scripts\rules-check.ps1.
+    Invoke-Api "POST" "/v1/transfers" @{ from_account_id = $customer.account_id; to_account_id = $merchant.account_id; amount = "1.00" } $apiKey.Key | Out-Null
     Log "derived lag (D-166): $DerivedLag"
     $baseline = $null
     try { Wait-Until "derived lag sum 0 with the worker running" $TimeoutSeconds { $script:baseline = Scalar $LagQuery; $null -ne $script:baseline -and $script:baseline -eq 0 } | Out-Null } catch { }
