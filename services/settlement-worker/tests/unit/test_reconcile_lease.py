@@ -195,3 +195,78 @@ def test_acquired_or_no_lease_runs(monkeypatch, lease):
     assert touched == ["connect", "snapshot"]
     if lease is not None:
         assert lease.calls == 1
+
+
+# BUG-031 (D-187): the holder's own next tick against its own lease. The lease's PX runs on the server's clock, and
+# each tick reaches it SKEW_MS before one interval has passed on that clock since the previous one (on the Compose
+# stack a tick arrived about 4 ms early); the fake run takes no time. run_forever is the real loop, its sleep patched.
+
+
+class ExpiringRedis:
+    """SET NX PX against one key whose expiry runs on now_ms, the server's clock. As in Redis, the key is gone only
+    once now_ms is past its expiry."""
+
+    def __init__(self):
+        self.now_ms = 0
+        self.expires_at = None
+
+    async def set(self, key, value, *, nx, px):
+        if self.expires_at is not None and self.now_ms <= self.expires_at:
+            return None
+        self.expires_at = self.now_ms + px
+        return True
+
+
+class _Conn:
+    def terminate(self):
+        pass
+
+
+class _Stop(Exception):
+    pass
+
+
+SKEW_MS = 4
+TICKS = 3
+
+
+def _tick_events(monkeypatch, env):
+    config = Config.from_env({"SETTLEMENT_WORKER_PASSWORD": "x", "REDIS_URL": "redis://localhost:6379", **env})
+    server = ExpiringRedis()
+    lease = reconcile_lease.Lease(server, config.reconcile_lock_ttl_ms, clock=Clock())
+    reconciler = reconcile.Reconciler(config, ReconcileMetrics(CollectorRegistry()), lease=lease)
+    sleeps = []
+
+    async def connect():
+        return _Conn()
+
+    async def run_once(conn, statement_timeout_ms):
+        return CLEAN_ROWS
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == TICKS:
+            raise _Stop
+        server.now_ms += config.reconcile_interval_ms - SKEW_MS
+
+    monkeypatch.setattr(reconciler, "connect", connect)
+    monkeypatch.setattr(reconcile, "run_once", run_once)
+    monkeypatch.setattr(reconcile.asyncio, "sleep", sleep)
+    with capture_logs() as logs, pytest.raises(_Stop):
+        asyncio.run(reconciler.run_forever())
+    assert sleeps == [config.reconcile_interval_ms / 1000] * TICKS
+    return config.reconcile_lock_ttl_ms, [e["event"] for e in logs]
+
+
+@pytest.mark.parametrize("ttl", [None, "55000"], ids=["default", "compose"])
+def test_the_holder_runs_every_tick_in_the_every_tick_range(monkeypatch, ttl):
+    ttl_ms, events_seen = _tick_events(monkeypatch, {"RECONCILE_INTERVAL_MS": "60000", "RECONCILE_LOCK_TTL_MS": ttl}
+                                       if ttl else {"RECONCILE_INTERVAL_MS": "60000"})
+    assert events_seen == ["reconciliation_completed"] * TICKS, (ttl_ms, events_seen)
+
+
+def test_the_lease_sets_the_pace_in_the_lease_paced_range(monkeypatch):
+    # TTL = 2 x interval: the holder's next two ticks find its own lease and skip, by design.
+    ttl_ms, events_seen = _tick_events(monkeypatch, {"RECONCILE_INTERVAL_MS": "60000", "RECONCILE_LOCK_TTL_MS": "120000"})
+    assert events_seen == ["reconciliation_completed", "reconciliation_skipped", "reconciliation_skipped"], (
+        ttl_ms, events_seen)

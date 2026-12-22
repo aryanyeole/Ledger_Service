@@ -61,6 +61,11 @@ Notes:
   started exports 0; its wait counts from `process_start_time_seconds`, so a restart doesn't go pending at once and
   race its first run. A worker with reconciliation
   disabled exports no interval gauge, so `absent()` catches "never enabled", and also a worker that is down.
+- **Reconciler cadence** (D-187): in the every-tick range (lease TTL ≤ interval − 1000 ms; Compose runs 55 000 against
+  60 000), the holder runs on every tick, so the LedgerDrift and OldestAuthorizedPaymentAge bounds above hold as written.
+  In the lease-paced range (TTL ≥ 2 × interval), runs are up to TTL + interval apart, so those bounds become
+  TTL + interval + 15 s plus one run's duration. Both stay inside the 2 × max(lease TTL, interval) freshness bound:
+  every-tick always (D-144's floor keeps a run shorter than the TTL), lease-paced for any run shorter than TTL − interval.
 - **Counters created on first use** (`settlement_dead_letters_total`, `settlement_retries_total`) start at 1, so
   `increase()` can't see their first event. The `unless … offset 5m` term fires for the 5 minutes after a series
   first appears.
