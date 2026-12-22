@@ -36,7 +36,7 @@ their own group, `slo-7d`. **No alert depends on the 60 s group.**
 | SettlementWorkerDown | critical | `up{job="settlement-worker"} == 0` | 30s | The scrape itself; a hung target fails at `scrape_timeout`, 5 s | 5 + 5 + 5 + 30 = **45 s** |
 | LedgerApiDown | critical | `up{job="ledger-api"} == 0` | 30s | Same as above, 5 s | **45 s** |
 | KafkaExporterDown | warning | `up{job="kafka-exporter"} == 0` | 30s | Same as above, 5 s | **45 s** |
-| HikariPendingConnections | warning | `hikaricp_connections_pending > 0` | 30s | Hikari pool gauge, read at scrape, 0 s | 0 + 5 + 5 + 30 = **40 s** |
+| HikariPendingConnections | warning | `hikaricp_connections_pending > 0` | 30s | Hikari pool gauge, read at scrape, 0 s | 0 + 5 + 5 + 30 = **40 s**; measured from the first scrape sample with `hikaricp_connections_pending > 0`, whose timestamp already includes the scrape term, 5 + 30 = **35 s** |
 | OutboxBacklogOld | critical | `ledger_outbox_oldest_unpublished_age_seconds{owned="true"} > 60` | — | Outbox backlog sampler (D-164), 5 s | 5 + 5 + 5 = **15 s** after the oldest row turns 60 s old |
 | OutboxSamplerStale | warning | `time() - ledger_outbox_backlog_sampled_seconds > 30` | 15s | The sampler's last-success time on the app's wall clock, updated every 5 s | 5 + 5 + 5 + 15 = **30 s** after the last success turns 30 s old |
 | OutboxUnownedTopicRows | warning | `ledger_outbox_unpublished_rows{owned="false"} > 0` | — | Outbox backlog sampler, 5 s | 5 + 5 + 5 = **15 s** |

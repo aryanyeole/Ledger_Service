@@ -27,7 +27,7 @@ measures detection time.
   - A **resolution time** is that alert's last firing sample.
   - Host timestamps and `activeAt` aren't used.
 - **Bound:** each expected alert is checked against its worst case in alerts.md, measured from its own start point t0, plus a **10 s margin** (two evaluation intervals). The margin covers the time the injection command takes and the offset between rule groups. A miss fails the drill, and the rule isn't changed here.
-  - A t0 can be the injection itself, a fixed time after the first authorize (the outbox row turning 60 s old, lag above 0 for 2 m), or, for an SLO burn, the first 1 s step at which both of its recorded burn rates are past the threshold.
+  - A t0 can be the injection itself, a fixed time after the first authorize (the outbox row turning 60 s old, lag above 0 for 2 m), the first sample with `hikaricp_connections_pending > 0` for HikariPendingConnections (a range query over the drill window), or, for an SLO burn, the first 1 s step at which both of its recorded burn rates are past the threshold.
 - **Expected and allowed alerts:** expected alerts must fire. Allowed alerts may fire, because the fault really causes them: for example, payments that settle late burn SLO-3, `settlement_timeliness`. After recovery, one range query, `max_over_time(ALERTS{alertstate="firing"}[window])`, fails the drill on any other alert that fired at any time in the window. In the three chaos drills it also fails on LedgerDrift, since drift must stay 0 during chaos.
 - **Evidence per drill:** while the expected alerts fire, the script saves:
   - the full `/api/v1/alerts` response (`docs/evidence/m6-drill-<scenario>-alerts.json`);
@@ -109,13 +109,14 @@ Result: **PASS**. Every time below is on Prometheus's clock: instrument check, n
 
 - **Fault:** a psql session as settlement_worker holds `SELECT ... FOR UPDATE` on one account while scripts\drill_load.py runs 3 x hikaricp_connections_max concurrent transfers from it
 - **Injection time:** 2026-12-22T17:33:02.256Z (Prometheus `time()` just before injecting)
-- Lock holder backend pid 5961 on account 23; 1 backends blocked by it (pg_blocking_pids); load: 30 threads (pool max 10), started at +0.7 s after the injection.
-- Load summary (drill_load.py): {"seconds": 69.1, "by_status": {"201": 1560, "503": 85}}.
+- **Re-evaluated** at 2026-12-22T23:43:30.826Z from Prometheus's retained data (`-Reevaluate`), without re-running the drill: the t0s, first and last firing samples and the window checks are recomputed over 2026-12-22T17:33:02.256Z to 2026-12-22T17:45:04.487Z (recovery + the longest resolve deadline + 60 s). Lines and checks marked (live run) are carried over from the run's own section; the alerts JSON and the screenshot are the run's own files.
+- (live run) Lock holder backend pid 5961 on account 23; 1 backends blocked by it (pg_blocking_pids); load: 30 threads (pool max 10), started at +0.7 s after the injection.
+- (live run) Load summary (drill_load.py): {"seconds": 69.1, "by_status": {"201": 1560, "503": 85}}.
 - **Recovery:** `COMMIT` releases the lock; the load stops 10 s later, at +62.2 s after the injection
 
 | Alert | Set | Start point t0 | Bound (alerts.md) + 10 s margin | First firing sample | Within | Last firing sample |
 |---|---|---|---|---|---|---|
-| HikariPendingConnections | expected | 2026-12-22T17:33:02.988Z (+0.7 s) | 0 + 5 + 5 + 30 = 40 s from the load's start; 40.0 + 10 = 50.0 s | 2026-12-22T17:33:50.846Z (+47.9 s after t0) | yes | 2026-12-22T17:34:15.846Z (+11.4 s after recovery) |
+| HikariPendingConnections | expected | 2026-12-22T17:33:16.106Z (+13.8 s) | 5 + 30 = 35 s from the first sample with hikaricp_connections_pending > 0 (alerts.md); 35.0 + 10 = 45.0 s | 2026-12-22T17:33:50.846Z (+34.7 s after t0) | yes | 2026-12-22T17:34:15.846Z (+11.4 s after recovery) |
 | SLOFastBurn{slo=write_availability} | expected | 2026-12-22T17:33:28.256Z (+26.0 s) | 15 s after both windows' burn rates pass 8.4 (t0: the first 1 s step where both recorded rates are above it); 15.0 + 10 = 25.0 s | 2026-12-22T17:33:30.846Z (+2.6 s after t0) | yes | 2026-12-22T17:38:55.846Z (+291.4 s after recovery) |
 | SLOSlowBurn{slo=write_availability} | allowed | | | fired | | |
 | SLOFastBurn{slo=write_latency} | allowed | | | did not fire | | |
@@ -127,12 +128,13 @@ Alerts with a firing sample between the injection and the end of the drill (rang
 
 Checks:
 
-- PASS hikari-pending: requests blocked on the holder's backend (pg_blocking_pids, D-052): 1 backends blocked by pid 5961; pool max 10; load {"started": 30}
-- PASS hikari-pending: alerts JSON and screenshot saved: 3 alerts; 1920x2560 PNG
-- PASS HikariPendingConnections within bound: first firing sample +47.9 s after t0; bound 40.0 s + 10 s margin = 50.0 s
+- PASS (live run) hikari-pending: requests blocked on the holder's backend (pg_blocking_pids, D-052): 1 backends blocked by pid 5961; pool max 10; load {"started": 30}
+- PASS (live run) hikari-pending: alerts JSON and screenshot saved: 3 alerts; 1920x2560 PNG
+- PASS hikari-pending: live-run facts carried over: 4 lines and checks (2 notes, 2 checks expected); capture time 2026-12-22T17:33:55.772Z
+- PASS HikariPendingConnections within bound: first firing sample +34.7 s after t0; bound 35.0 s + 10 s margin = 45.0 s
 - PASS SLOFastBurn{slo=write_availability} within bound: first firing sample +2.6 s after t0; bound 15.0 s + 10 s margin = 25.0 s
-- PASS HikariPendingConnections stopped firing: last firing sample +11.4 s after recovery (deadline 60 s)
-- PASS SLOFastBurn{slo=write_availability} stopped firing: last firing sample +291.4 s after recovery (deadline 600 s)
+- PASS HikariPendingConnections stopped firing: last firing sample +11.4 s after recovery (deadline 60 s; no firing sample after it up to the window's end)
+- PASS SLOFastBurn{slo=write_availability} stopped firing: last firing sample +291.4 s after recovery (deadline 600 s; no firing sample after it up to the window's end)
 - PASS hikari-pending: no alert outside the expected and allowed sets: fired in the window: HikariPendingConnections, SLOFastBurn{slo=write_availability}, SLOSlowBurn{slo=write_availability}, SLOSlowBurn{slo=write_latency}
 - PASS hikari-pending: LedgerDrift never fired: range query over the drill window
 

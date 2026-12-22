@@ -33,15 +33,27 @@ Scenarios:
                   (chaos #2).
 Exit 0 when every check passed; 1 otherwise, and it stops at the first failed scenario.
 
+-Reevaluate hikari-pending -InjectedAt <ISO time> -RecoveredAt <ISO time> re-evaluates a finished hikari-pending run
+from Prometheus's retained data instead of running a drill: the t0s, first and last firing samples and window checks
+are recomputed over the run's window and its section is rewritten. What only the live run could observe (its notes,
+the pg_blocking_pids and evidence-saved checks, the capture time) is carried over from the section, marked (live run);
+the alerts JSON and the screenshot are the run's own files. It doesn't touch the stack.
+
 .EXAMPLE
 .\scripts\drill-alert.ps1 -Scenario baseline,drift,dead-letter,worker-down,outbox-age,hikari-pending
 .\scripts\drill-alert.ps1 -Scenario drift
+.\scripts\drill-alert.ps1 -Reevaluate hikari-pending -InjectedAt 2026-12-22T17:33:02.256Z -RecoveredAt 2026-12-22T17:34:04.487Z
 #>
 param(
-    [Parameter(Mandatory = $true)] [string[]] $Scenario,
+    [string[]] $Scenario,
     [int] $QuietWaitMinutes = 40,
-    [double] $Margin = 10
+    [double] $Margin = 10,
+    [string] $Reevaluate,
+    [string] $InjectedAt,
+    [string] $RecoveredAt
 )
+if ([bool]$Scenario -eq [bool]$Reevaluate) { throw "give either -Scenario or -Reevaluate" }
+if ($Reevaluate -and -not ($InjectedAt -and $RecoveredAt)) { throw "-Reevaluate needs -InjectedAt and -RecoveredAt" }
 $ErrorActionPreference = "Stop"
 $SmokeName = "drill-alert"
 . (Join-Path $PSScriptRoot "compose-common.ps1")
@@ -123,6 +135,26 @@ function Get-SloT0([string] $key, [double] $from, [double] $to) {
     $first = @($r.data.result | ForEach-Object { $_.values } | ForEach-Object { [double]$_[0] } | Sort-Object | Select-Object -First 1)
     if ($first.Count -eq 0) { return $null }
     return $first[0]
+}
+
+# The first scrape sample with hikaricp_connections_pending > 0 in [from, to] (HikariPendingConnections' t0), from a
+# range query evaluated at $to.
+function Get-PendingT0([double] $from, [double] $to) {
+    $range = [int][Math]::Ceiling($to - $from) + 1
+    $series = Invoke-PromAt ("hikaricp_connections_pending[{0}s]" -f $range) $to
+    $ts = @()
+    foreach ($s in $series) { foreach ($v in $s.values) { if ([double]$v[0] -ge $from -and [double]$v[1] -gt 0) { $ts += [double]$v[0] } } }
+    if ($ts.Count -eq 0) { return $null }
+    return ($ts | Sort-Object | Select-Object -First 1)
+}
+
+# Raw ALERTS firing samples for one key in [from, to], from a range query evaluated at $to.
+function Get-FiringSamplesIn([string] $key, [double] $from, [double] $to) {
+    $range = [int][Math]::Ceiling($to - $from) + 1
+    $series = Invoke-PromAt ("ALERTS{{{0},alertstate=""firing""}}[{1}s]" -f (Get-KeySelector $key), $range) $to
+    $ts = @()
+    foreach ($s in $series) { foreach ($v in $s.values) { if ([double]$v[0] -ge $from) { $ts += [double]$v[0] } } }
+    return @($ts | Sort-Object)
 }
 
 function Format-Ts([double] $ts) {
@@ -244,13 +276,18 @@ function New-Expected([string] $key, [double] $bound, [string] $t0Name, [double]
         T0 = $null; Firing = $null; Resolved = $null; Within = $false; Missed = $false; Extra = 0.0 }
 }
 
+# t0 from data: an SLO burn's first 1 s step past its threshold, or HikariPendingConnections' first sample above 0; the
+# search ends at the drill window's end in a re-evaluation, otherwise now.
 function Get-T0($e, $ctx) {
-    if ($e.T0Name -eq "slo") { return (Get-SloT0 $e.Key $ctx.inject (Get-PromNow)) }
+    $to = if ($ctx.end) { [double]$ctx.end } else { Get-PromNow }
+    if ($e.T0Name -eq "slo") { return (Get-SloT0 $e.Key $ctx.inject $to) }
+    if ($e.T0Name -eq "pending") { return (Get-PendingT0 $ctx.inject $to) }
     return [double]$ctx[$e.T0Name] + $e.T0Offset
 }
 
 # Polls /api/v1/alerts every second until each expected alert fires or passes its deadline. An alert whose t0 isn't
-# known in advance (an SLO burn) waits up to $sloWait s after the injection.
+# known in advance (an SLO burn) waits up to $sloWait s after the injection; HikariPendingConnections waits that long
+# for its first sample above 0, then its bound + margin from that sample.
 function Wait-Expected($expected, $ctx, [int] $sloWait = 240) {
     $open = New-Object System.Collections.ArrayList
     foreach ($e in $expected) { [void]$open.Add($e) }
@@ -258,7 +295,10 @@ function Wait-Expected($expected, $ctx, [int] $sloWait = 240) {
         $now = Get-PromNow
         $firing = Get-FiringKeys
         foreach ($e in @($open)) {
-            $deadline = if ($e.T0Name -eq "slo") { $ctx.inject + $sloWait } else { [double]$ctx[$e.T0Name] + $e.T0Offset + $e.Bound + $e.Extra + $Margin + 5 }
+            $pendingT0 = if ($e.T0Name -eq "pending") { Get-PendingT0 $ctx.inject $now } else { $null }
+            $deadline = if ($e.T0Name -eq "slo" -or ($e.T0Name -eq "pending" -and $null -eq $pendingT0)) { $ctx.inject + $sloWait }
+                elseif ($e.T0Name -eq "pending") { $pendingT0 + $e.Bound + $e.Extra + $Margin + 5 }
+                else { [double]$ctx[$e.T0Name] + $e.T0Offset + $e.Bound + $e.Extra + $Margin + 5 }
             if ($firing -contains $e.Key) {
                 $samples = @(Get-FiringSamples $e.Key $ctx.inject)
                 if ($samples.Count -gt 0) { $e.Firing = $samples[0] }
@@ -376,17 +416,23 @@ function Invoke-Drill($d) {
             Test-Bounds $d.Expected $ctx
             if ($recovered) { Wait-Resolved $d.Expected $ctx $ctx.recover }
             $ctx.end = Get-PromNow
-            $window = @(Get-WindowFiringKeys $ctx.inject $ctx.end)
-            $listed = @($d.Expected | ForEach-Object { $_.Key }) + @($d.Allowed)
-            $other = @($window | Where-Object { $listed -notcontains $_ })
-            Check "$($d.Name): no alert outside the expected and allowed sets" ($other.Count -eq 0) ("fired in the window: {0}" -f $(if ($window.Count) { $window -join ", " } else { "none" }))
-            if ($d.Chaos) { Check "$($d.Name): LedgerDrift never fired" ($window -notcontains "LedgerDrift") "range query over the drill window" }
-            $ctx.window = $window
+            Test-Window $d $ctx
         } catch { Check "$($d.Name) evaluation" $false $_.Exception.Message }
     }
     $ok = (@($script:checks | Select-Object -Skip $before | Where-Object { $_.Result -ne "PASS" }).Count -eq 0)
     try { Set-DocSection $d.Name (Format-DrillSection $d $ctx $captured $shot $before $ok) } catch { Check "$($d.Name): doc section" $false $_.Exception.Message }
     return $ok
+}
+
+# One range query over [injection, end]: any firing alert outside the expected and allowed sets fails, and LedgerDrift
+# fails a chaos drill.
+function Test-Window($d, $ctx) {
+    $window = @(Get-WindowFiringKeys $ctx.inject $ctx.end)
+    $listed = @($d.Expected | ForEach-Object { $_.Key }) + @($d.Allowed)
+    $other = @($window | Where-Object { $listed -notcontains $_ })
+    Check "$($d.Name): no alert outside the expected and allowed sets" ($other.Count -eq 0) ("fired in the window: {0}" -f $(if ($window.Count) { $window -join ", " } else { "none" }))
+    if ($d.Chaos) { Check "$($d.Name): LedgerDrift never fired" ($window -notcontains "LedgerDrift") "range query over the drill window" }
+    $ctx.window = $window
 }
 
 function Format-DrillSection($d, $ctx, $captured, $shot, [int] $before, [bool] $ok) {
@@ -584,7 +630,7 @@ function New-HikariDrill {
         Injection = "a psql session as settlement_worker holds ``SELECT ... FOR UPDATE`` on one account while scripts\drill_load.py runs 3 x hikaricp_connections_max concurrent transfers from it"
         Recovery = "``COMMIT`` releases the lock; the load stops 10 s later"
         Expected = @(
-            (New-Expected "HikariPendingConnections" 40 "loadStart" 0 "0 + 5 + 5 + 30 = 40 s from the load's start" 60),
+            (New-Expected "HikariPendingConnections" 35 "pending" 0 "5 + 30 = 35 s from the first sample with hikaricp_connections_pending > 0 (alerts.md)" 60),
             (New-Expected "SLOFastBurn{slo=write_availability}" 15 "slo" 0 "15 s after both windows' burn rates pass 8.4 (t0: the first 1 s step where both recorded rates are above it)" 600))
         Allowed = @("SLOSlowBurn{slo=write_availability}", "SLOFastBurn{slo=write_latency}", "SLOSlowBurn{slo=write_latency}")
         AllowedWhy = "the lock-timeout 503s are 5xx, so write_availability's slow burn passes too; transfers queued for a connection when the lock is released succeed late, which can burn write_latency (D-170)."
@@ -630,6 +676,61 @@ function New-HikariDrill {
             Remove-Item $ctx.stopFile -ErrorAction SilentlyContinue
         }
     }
+}
+
+# --- re-evaluation ------------------------------------------------------------------------------------------------
+function Get-DocSection([string] $name) {
+    $text = [IO.File]::ReadAllText($Doc).Replace("`r`n", "`n")
+    $begin = "<!-- drill:$name -->"
+    $i = $text.IndexOf($begin)
+    $j = $text.IndexOf("<!-- /drill:$name -->")
+    if ($i -lt 0 -or $j -lt $i) { throw "markers for $name are missing from $Doc" }
+    return @($text.Substring($i + $begin.Length, $j - $i - $begin.Length).Trim("`n") -split "`n")
+}
+
+function ConvertFrom-Iso([string] $iso) {
+    return [DateTimeOffset]::Parse($iso, [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeMilliseconds() / 1000.0
+}
+
+# See -Reevaluate in the help. Only hikari-pending has a re-evaluation (its bound's start point changed after its run).
+function Invoke-Reevaluation([string] $name, [double] $inject, [double] $recover) {
+    if ($name -ne "hikari-pending") { throw "-Reevaluate supports hikari-pending only" }
+    $d = New-HikariDrill
+    $before = $script:checks.Count
+    $old = Get-DocSection $name
+    $ctx = @{ notes = New-Object System.Collections.Generic.List[string]; inject = $inject; recover = $recover }
+    $ctx.end = $recover + (($d.Expected | ForEach-Object { $_.ResolveWithin } | Measure-Object -Maximum).Maximum) + 60
+    $now = Get-PromNow
+    if ($ctx.end -gt $now) { throw "the drill window ends at $(Format-Ts $ctx.end), after now" }
+    $ctx.notes.Add(("**Re-evaluated** at {0} from Prometheus's retained data (``-Reevaluate``), without re-running the drill: the t0s, first and last firing samples and the window checks are recomputed over {1} to {2} (recovery + the longest resolve deadline + 60 s). Lines and checks marked (live run) are carried over from the run's own section; the alerts JSON and the screenshot are the run's own files." -f (Format-Ts $now), (Format-Ts $inject), (Format-Ts $ctx.end)))
+    $inChecks = $false
+    $carried = 0
+    foreach ($line in $old) {
+        if ($line -eq "Checks:") { $inChecks = $true; continue }
+        if ($line.StartsWith("|")) { $inChecks = $false }
+        if (-not $inChecks -and $line -match '^- (?!\*\*)(?:\(live run\) )?(.+)$' -and $line -notmatch '^- (PASS|FAIL) ') { $ctx.notes.Add("(live run) " + $Matches[1]); $carried++ }
+        if ($inChecks -and $line -match '^- (PASS|FAIL) (?:\(live run\) )?(hikari-pending: (?:requests blocked[^:]*|alerts JSON and screenshot saved)): (.*)$') {
+            $script:checks.Add([pscustomobject]@{ Check = "(live run) " + $Matches[2]; Result = $Matches[1]; Detail = $Matches[3] })
+            Log ("{0} (live run) {1}: {2}" -f $Matches[1], $Matches[2], $Matches[3]); $carried++
+        }
+        if ($line -match 'while firing, at (\S+Z) \(excerpt') { $ctx.captureAt = ConvertFrom-Iso $Matches[1] }
+    }
+    Check "hikari-pending: live-run facts carried over" ($carried -eq 4 -and $ctx.captureAt) ("{0} lines and checks (2 notes, 2 checks expected); capture time {1}" -f $carried, $(if ($ctx.captureAt) { Format-Ts $ctx.captureAt } else { "not found" }))
+    $captured = @((Get-Content -Raw (Join-Path $Root "$Evidence\m6-drill-$name-alerts.json") | ConvertFrom-Json).data.alerts)
+    $shot = Get-PngSize (Join-Path $Root "$Evidence\m6-drill-$name.png")
+    foreach ($e in $d.Expected) {
+        $samples = @(Get-FiringSamplesIn $e.Key $inject $ctx.end)
+        if ($samples.Count -gt 0) { $e.Firing = $samples[0]; $e.Resolved = $samples[-1] } else { $e.Missed = $true }
+    }
+    Test-Bounds $d.Expected $ctx
+    foreach ($e in $d.Expected) {
+        $stopped = $e.Resolved -and ($e.Resolved - $recover) -le $e.ResolveWithin
+        Check "$($e.Key) stopped firing" $stopped ("last firing sample {0} after recovery (deadline {1} s; no firing sample after it up to the window's end)" -f $(if ($e.Resolved) { Format-Rel $e.Resolved $recover } else { "none" }), $e.ResolveWithin)
+    }
+    Test-Window $d $ctx
+    $ok = (@($script:checks | Select-Object -Skip $before | Where-Object { $_.Result -ne "PASS" }).Count -eq 0)
+    Set-DocSection $name (Format-DrillSection $d $ctx $captured $shot $before $ok)
+    return $ok
 }
 
 # --- baseline -----------------------------------------------------------------------------------------------------
@@ -695,6 +796,14 @@ function Invoke-Baseline {
 # --- main ---------------------------------------------------------------------------------------------------------
 Push-Location $Root
 $savedHash = [Environment]::GetEnvironmentVariable("LEDGER_DEV_API_KEY_SHA256", "Process")
+if ($Reevaluate) {
+    try {
+        $ok = Invoke-Reevaluation $Reevaluate (ConvertFrom-Iso $InjectedAt) (ConvertFrom-Iso $RecoveredAt)
+        Log "=== $Reevaluate re-evaluation $(if ($ok) { 'PASS' } else { 'FAIL' }) ==="
+    } catch { Check "drill-alert re-evaluation" $false $_.Exception.Message }
+    finally { Pop-Location }
+    exit (Write-Summary "; the stack wasn't touched")
+}
 try {
     $running = (Compose "list running services" @("ps", "--status", "running", "--services")).Output | ForEach-Object { $_.Trim() }
     foreach ($service in @("ledger-api", "settlement-worker", "kafka", "postgres", "prometheus", "grafana", "kafka-exporter")) {
