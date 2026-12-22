@@ -46,7 +46,7 @@
 | BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | fixed | 1e31def (PR #107) |
 | BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
 | BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 5433db4 (PR #113) |
-| BUG-030 | 2026-12-21 20:49 | M6 | slo:error_ratio:rate7d{slo="write_latency"} is negative (−0.444) after ledger-api restarts hide a counter reset | none (component: infra/prometheus rules, D-170) | open | |
+| BUG-030 | 2026-12-21 20:49 | M6 | slo:error_ratio:rate7d{slo="write_latency"} is negative (−0.444) after ledger-api restarts hide a counter reset | none (component: infra/prometheus rules, D-170) | fixed | c1f7d65 (PR #114) |
 
 ---
 
@@ -1520,7 +1520,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-030 — slo:error_ratio:rate7d{slo="write_latency"} is negative (−0.444) after ledger-api restarts hide a counter reset
 
 - **Found:** 2026-12-21 20:49 · M6 · Task T12 · branch `m6/t12-grafana-dashboard`
-- **Status:** open
+- **Status:** fixed
 - **Property / invariant touched:** none of invariants 1–7. D-170's SLO series (SLO-2 write_latency), which feed the burn alerts (D-169) and the 7-day error budget.
 - **Symptom:** an impossible error ratio and budget. Instant queries against the Compose stack's Prometheus (v3.13.7) at about 2026-12-22T03:50Z:
   ```
@@ -1554,11 +1554,11 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Why it wasn't caught earlier:** the promtool tests (`infra/prometheus/tests/slo_test.yml`, `slo_7d_test.yml`) feed counters that never reset; rules-check checks that rules evaluate without error, not their values.
 - **Fix:** clamp the SLO outputs (D-185, amends D-170): every `slo:error_ratio:*` rule (3 SLOs x 5 windows) is `clamp(…, 0, 1)`, every `slo:burn_rate:*` is `clamp_min(…, 0)`, and `slo:error_budget_remaining:ratio7d` is `clamp_max(…, 1)` (`infra/prometheus/rules/slo.yml`). `clamp` keeps NaN (checked on v3.13.7), so 0/0 still never fires a burn alert. The clamps keep outputs possible but approximate: a hidden reset's information is gone, and `docs/observability/alerts.md` ("SLOs across restarts") states the bound (at most the requests the restarted instance served before its first scrape) and the burst-only case.
   - **The exact fix, not taken:** Prometheus 3.13.7's `created-timestamp-zero-ingestion` (experimental; `docs/feature_flags.md` at v3.13.7; the V2 head appender writes a 0 at the start timestamp) would make `rate()` see every reset. The worker exposes `_created` in OpenMetrics 1.0.0, but ledger-api negotiates protobuf, and client_java 1.7.0's `PrometheusProtobufWriterImpl` sets `created_timestamp` only for counters (lines 151–152); a live protobuf scrape had it on every counter and on 0 of 5 `http_server_requests_seconds` and 0 of 6 `ledger_db_lock_wait_seconds` metrics. Micrometer 1.17.1 passes the timestamp for histograms; the writer drops it. Open issue in PROGRESS.
-  - **Commits:** —
+  - **Commits:** `c23a3f2` (this entry, opened before the fix), `c1f7d65` (clamps, `slo_resets_test.yml`, M36–M45, alerts.md, D-185, open issue) and this entry's fix commit, on `m6/t12b-bug-030-slo-counter-resets` · PR #114.
 - **Regression test:** `infra/prometheus/tests/slo_resets_test.yml`, run by CI's `observability` job: a missed count reset (count 5 -> 5, good bucket 5 -> 4) and the mirror (count 5 -> 4, bucket 3 -> 4) for SLO-2 and SLO-3, against 60 fast requests a minute on another series; every error ratio in [0, 1] and not NaN, every burn rate >= 0, every budget <= 1, no SLOFastBurn or SLOSlowBurn. Mutations M36–M45 in `scripts\rules-mutations.ps1` remove each reachable lower clamp.
   - **Red before:** main's `slo.yml` (bbd62c3; last changed in 74f5ce6) with the new test, promtool 3.13.7: the missed-count case fails, e.g. `got: {__name__="slo:error_ratio:rate1h", slo="write_latency"} -8.247422680412425E-03`, `count({__name__=~"slo:error_ratio:rate.*"} >= 0 <= 1)` got 5 (expected 15), `count({__name__=~"slo:burn_rate:rate.*"} >= 0)` got 5 (expected 15), `count(slo:error_budget_remaining:ratio7d <= 1)` got 1 (expected 3). The mirror passes on main, as the analysis predicts.
-  - **Green after:** —
+  - **Green after:** locally on `c1f7d65`, promtool 3.13.7 through the pinned image: all 6 test files SUCCESS; `scripts\rules-mutations.ps1` 46 checks, 0 failed (M36–M45 red); `scripts\rules-check.ps1` 8 checks, 0 failed, after which the live `slo:error_ratio:rate7d` was 0 and `slo:error_budget_remaining:ratio7d` 1 for all three SLOs. CI: PR #114's run 50972426592 attempt 1 on `c1f7d65`, job `observability` passed (6 test files SUCCESS, one more than main's 5).
 - **Decision Log impact:** D-185 (amends D-170).
-- **Summary (one sentence):** —
+- **Summary (one sentence):** A restarted ledger-api whose counters were back at their old values by the first scrape hid their resets from rate() while the good bucket's reset was counted, so write_latency's error ratio went negative (−0.444 over 7 days, a 6 h burn rate of −100); every SLO error ratio is now clamped to [0, 1], burn rates to ≥ 0 and the budget to ≤ 1 (D-185), with the remaining approximation bounded and documented.
 - **Notes:**
   - 2026-12-21 20:54: after a second check-dashboard run (which recreates ledger-api through observability-smoke.ps1, another 5 payments), a burn-alert window is affected too. Instant queries at 2026-12-22T03:54:41Z: `slo:error_ratio:rate6h{slo="write_latency"}` -1, `slo:burn_rate:rate6h{slo="write_latency"}` -99.99999999999991 (SLOSlowBurn reads the 6h window), `slo:error_budget_remaining:ratio7d{slo="write_latency"}` 56.55555555555553. The 5m, 30m and 1h write_latency series were NaN (no write traffic in those windows). `min_over_time(slo:error_ratio:rate6h{slo="settlement_timeliness"}[7d])` was 0: no negative settlement_timeliness value seen in the retained 6h series. T12's screenshot (`docs/evidence/m6-dashboard.png`, from this run) shows these values in the SLO panel.
