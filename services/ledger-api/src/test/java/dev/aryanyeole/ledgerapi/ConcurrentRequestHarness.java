@@ -39,19 +39,12 @@ import dev.aryanyeole.ledgerapi.api.EdgeProbe;
 // Content-Type, raw body bytes and any client exception, and tracks the peak number of
 // requests the client had in flight (incremented before send, decremented after the
 // response), and how many requests were already sent when the first response arrived.
-// Used by the real proof and by its D-017 negative control alike.
+// Used by the real proofs and by their D-017 negative control alike. The proofs' server overlap
+// (ServerArrivals) is report-only (D-188): the gate against a serialized harness is that control,
+// negativecontrols/CheckThenInsertIdempotencyTest, whose D-133 barrier fails it at n = 1.
 public final class ConcurrentRequestHarness {
 
 	public static final int THREADS = 100;
-
-	/**
-	 * Proof tripwire (D-067, D-106): requests that arrived at the server before the first
-	 * completed. Each test sets its own floor from its own CI distribution,
-	 * max(2, floor(0.6 x CI min)); a test that adopts the tripwire starts here until it has its
-	 * own calibration. Guards against a serialized harness; it is not the overlap claim.
-	 */
-	public static final int UNCALIBRATED_SERVER_OVERLAP_FLOOR = 2;
-
 
 	/** -Dledger.test.concurrency.rounds: CI 1, local soak 20. */
 	public static final String ROUNDS_PROPERTY = "ledger.test.concurrency.rounds";
@@ -65,8 +58,8 @@ public final class ConcurrentRequestHarness {
 
 	/**
 	 * sentBeforeFirstResponse counts requests whose send started before the earliest response
-	 * (or exception) arrived: the overlap evidence the proofs assert on (D-067). Peak in-flight
-	 * is reported only; it falls when replays finish fast, so it can't be the floor.
+	 * (or exception) arrived. Report-only, like peak in-flight, which falls when replays finish
+	 * fast (D-067, D-188).
 	 */
 	public record Run(List<Response> responses, int peakInFlight, int sentBeforeFirstResponse) {
 	}
