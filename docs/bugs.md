@@ -47,7 +47,7 @@
 | BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
 | BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 5433db4 (PR #113) |
 | BUG-030 | 2026-12-21 20:49 | M6 | slo:error_ratio:rate7d{slo="write_latency"} is negative (−0.444) after ledger-api restarts hide a counter reset | none (component: infra/prometheus rules, D-170) | fixed | c1f7d65 (PR #114) |
-| BUG-032 | 2026-12-22 14:59 | M6 | ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | open | — |
+| BUG-032 | 2026-12-22 14:59 | M6 | ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 4ef5dd8 (PR #118) |
 
 ---
 
@@ -1567,7 +1567,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-032 — ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1)
 
 - **Found:** 2026-12-22 14:59 · M6 · during BUG-031's PR #117 (branch `m6/t14b-bug-031-lease-self-skip`)
-- **Status:** open
+- **Status:** fixed
 - **Property / invariant touched:** P2 proof evidence (the D-067 tripwire for a serialized harness; per-test floor D-106, re-derived by BUG-029 to 2).
 - **Symptom:** The ledger-api job failed on the D-067 tripwire: round 1 saw 1 request reach the server before the first completed, against BUG-029's floor of 2.
   ```
@@ -1586,6 +1586,16 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   cd services\ledger-api; .\mvnw.cmd test "-Dtest=ConcurrentIdempotentTransferTest"
   # CI: re-run job ledger-api of run 51176848452. Seen once, so far, at this floor.
   ```
-- **Root cause:** not yet diagnosed. Observations from this run: the round's report line shows transactions=1, distinctBodies=1 and 100 × 201; the client had sent 26 requests before the first completed (clientSentBeforeFirst=26), peak in-flight 28, but 1 reached the server's arrival filter before the owner's request finished. The warm-up round saw 7.
-- **Fix:** not yet.
-- **Regression test:** not yet.
+- **Root cause:** D-106's floor, 0.6 × a test's CI minimum with a minimum of 2, isn't a lower bound on shared 4-CPU runners. How many of the 100 requests reach the server's arrival filter before the owner finishes is a timing tail, and this run sat at its bottom. It isn't a harness or code defect: every correctness assertion held. BUG-029 had already lowered this test's floor to 2, the smallest D-106 allows. An observation of 1 leaves the rule no floor: max(2, ⌊0.6 × 1⌋) is still 2, and a floor of 1 is vacuous, because the owner counts itself and a serialized harness also scores 1. Observations from this run: the round's report line shows transactions=1, distinctBodies=1 and 100 × 201; the client had sent 26 requests before the first completed (clientSentBeforeFirst=26), peak in-flight 28, but 1 reached the server's arrival filter before the owner's request finished. The warm-up round saw 7.
+- **Why it wasn't caught earlier:** the transfer proof's retained CI history (n = 263, BUG-029) had a minimum of 2. Each floor holds only until a run goes lower, as BUG-005 (a floor taken from another test), BUG-014 and BUG-029 (per-test floors) showed in turn.
+- **Fix:** D-188 (amends D-067 and D-106). The server overlap of the six tests that fire through `ConcurrentRequestHarness.fire` (ConcurrentIdempotentTransferTest, OppositeTransfersNoDeadlockTest, ConcurrentIdempotentPaymentTest, PaymentAuthorizeLockOrderTest, RedisOutageTest and IdempotencyFastPathTest) is report-only: printed every run, never asserted. Their `MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION` constants and `UNCALIBRATED_SERVER_OVERLAP_FLOOR` are removed. The gate against a serialized harness is the D-017 control `CheckThenInsertIdempotencyTest`, which uses the same `fire()` path (`fire(Supplier)` delegates to `fire(List)`) and the same server limits (the same `@SpringBootTest` properties and `ServerArrivals.Configuration`, with no Tomcat or Hikari overrides). Its D-133 barrier gives n = 1, and fails, when two requests are never in the handler at once. The open issue on deterministic overlap (D-141's hook plus `pg_blocking_pids`) now covers all four proofs.
+  - **Commits:** `a0f9370` (this entry, opened before the fix; cherry-picked from `40129e9` on `m6/t14b-bug-031-lease-self-skip`), `4ef5dd8` (the six tests, the harness, the control's comments, `scripts\serialized-harness-check.ps1`, D-188, the open issue, the interview gate) and this entry's update.
+- **Regression test:** `scripts\serialized-harness-check.ps1` (D-183). It works on a temporary copy of `services\ledger-api` (with `infra\postgres\init`), and the working tree is never written. It is not in CI: in CI the control itself is the gate.
+  - **Red before:** run #271 above: `requests that arrived at the server before the first completed (was 1)` against a floor of 2.
+  - **Green after** (`4ef5dd8`, local i5-1240P, processors=16): 22 checks, 0 failed.
+    - **baseline:** every selected test passes.
+    - **serialized** (`return send(httpRequest);` inside `synchronized (ConcurrentRequestHarness.class)`): the control's round fails with `[round 1: harness produced no overlap (new TRANSFER transactions = 1)]` (`CONCURRENCY control round=1 … serverArrivedBeforeFirstCompletion=1 … transactions=1 distinctBodies=2`). BUG-013's regression test, which doesn't go through `fire()`, passes. The six proofs pass and each prints overlap 1.
+    - **latch-1** (`new CountDownLatch(2)` → `(1)`): BUG-013's regression test fails, `expected: 2 but was: 1` (`transactions=1`).
+    - **Full ledger-api suite** on `4ef5dd8`: `Tests run: 807, Failures: 0, Errors: 0, Skipped: 0`, BUILD SUCCESS.
+- **Decision Log impact:** D-188 (amends D-067 and D-106).
+- **Summary (one sentence):** ConcurrentIdempotentTransferTest saw 1 request at the server before the first completed on CI, below a floor D-106 can't lower without making it vacuous; the six harness proofs' server overlap is now report-only, and the D-133 control, which fails whenever the harness is serialized, is the gate (D-188).
