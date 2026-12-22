@@ -45,7 +45,7 @@
 | BUG-026 | 2026-12-21 11:07 | M6 | test_reconciliation_lock.py's dead-holder case assumes the kill lands before the lease it read expires | none (component: settlement-worker tests) | fixed | 8370917 (PR #106) |
 | BUG-027 | 2026-12-21 12:01 | M6 | test_reconciliation_lock.py's dead-holder case fails when the hard kill takes longer than the holder's lease has left | none (component: settlement-worker tests) | fixed | 1e31def (PR #107) |
 | BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
-| BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | open | — |
+| BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 5433db4 (PR #113) |
 
 ---
 
@@ -1479,7 +1479,7 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 ### BUG-029 — ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2)
 
 - **Found:** 2026-12-21 17:12 · M6 · Task T11 · branch `m6/t11-rules-slos-alerts`
-- **Status:** open
+- **Status:** fixed
 - **Property / invariant touched:** P2 proof evidence (the tripwire for a serialized harness, D-067; per-test floor D-106). The correctness assertions passed.
 - **Symptom:** The ledger-api job failed on the D-067 tripwire. The floor is `MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION = 3`; the run saw 2.
   ```
@@ -1498,11 +1498,18 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   cd services\ledger-api; .\mvnw.cmd test "-Dtest=ConcurrentIdempotentTransferTest"
   # CI: re-run job ledger-api of run 50930443788. Seen once, so far, on CI.
   ```
-- **Time to diagnose:**
-- **Root cause:**
-- **Why it wasn't caught earlier:**
-- **Fix:**
-- **Regression test:**
-- **Decision Log impact:**
-- **Summary (one sentence):**
+- **Time to diagnose:** found 2026-12-21 17:12 (entry opened); root cause confirmed 19:59, once the test's full CI history had been read (below).
+- **Root cause:** a floor taken from a 65-observation minimum (6) isn't a lower bound on shared 4-CPU runners. The miss is a timing tail, not a harness or code defect: every correctness assertion held, and the client had sent 54 requests before the first completed (clientSentBeforeFirst=54), but only 2 reached the server's arrival filter before the owner's request finished. Same shape as BUG-014. The runner's CPU model is unknown: the ledger-api job didn't log it.
+- **Why it wasn't caught earlier:** D-106 takes each floor from that test's CI minimum, which holds only until a run goes lower. After PR #37's calibration (last run 39493178184), 188 more observations stayed at or above the floor of 3: one met it exactly (3, run 47987938334, 2026-12-08), one reached 4 (run 45086690584), and two reached 5. This is the first below it.
+- **Fix:** re-derive the floor per D-106 from the test's full retained CI history, including this observation: max(2, ⌊0.6 × min⌋). The other three tripwire tests' floors are unchanged (D-106 re-derives only the test that missed).
+  - **History:** 263 observations, every retained run attempt with a server-overlap line, read per attempt (`gh run view <run> --attempt <n> --log`, BUG-013): 212 runs from run 38637012761 (2026-10-14) to run 50935080516 (2026-12-22). min 2 (this run), then 3, 4, 5, 5; median 16; max 63. On this run's image (20261129.29.1): n 62, min 2, then 3. Five attempts on 2026-10-14 ran the test before the server-arrival measurement existed and have no value. Per-attempt list: `docs/evidence/bug-029-transfer-overlap-history.txt`.
+  - **Floor:** max(2, ⌊0.6 × 2⌋) = 2, recorded with n, the minimum and the runs beside the constant.
+  - **Hardware:** the ledger-api job now prints its runner's CPU model before `./mvnw -B verify` (`RUNNER_CPU cpu="…" logical_cpus=N`), so a future miss names its hardware (CI-runner-hardware open issue).
+  - **Commits:** `5433db4` (floor, history, CI CPU step, docs) and `bc6fefb` (this entry's fix commit) on `m6/t11b-bug-029-transfer-overlap-floor` · PR #113.
+- **Regression test:** `ConcurrentIdempotentTransferTest` (`services/ledger-api/src/test/java/dev/aryanyeole/ledgerapi/`).
+  - **Red before:** CI run 50930443788 attempt 1 (`720548d`, PR #112): overlap 2 < floor 3. A floor calibration can't be reproduced on demand; locally (i5-1240P, 16 logical CPUs) the round reads 100.
+  - **Green after:** PR #113's CI, run 50959126668 attempt 1 on `bc6fefb`: overlap 27 ≥ the floor of 2, on `RUNNER_CPU cpu="Intel(R) Xeon(R) 6975P-C" logical_cpus=4` (the new step's first output), image 20261129.29.1. No synthetic test.
+- **Decision Log impact:** none (D-106 covers re-deriving a floor after a miss).
+- **Summary (one sentence):** ConcurrentIdempotentTransferTest's server overlap reached 2 on a shared 4-CPU runner against a floor of 3 taken from a 65-observation minimum of 6; the floor is re-derived per D-106 from the full history of 263 observations (min 2), and the ledger-api job now logs its runner's CPU model.
 - **Notes:** Related: BUG-003 and BUG-005 (server-overlap floor misses; BUG-005's fix gave each tripwire test its own floor from its CI history, D-106: this test's is 3). In the same round, every correctness assertion passed: one transaction, one distinct body, 100 × 201.
+  - The rerun on PR #112 (run 50932862312, attempt 1, head `fb66ecc`, the commit that added this entry) saw 5 for this test (`CONCURRENCY real round=1 processors=4 serverArrivedBeforeFirstCompletion=5 requests=100 arrivalSpreadMs=46 reusedConnections=100/100 clientSentBeforeFirst=35 peakInFlight=91 transactions=1 distinctBodies=1 statuses={201=100}`); the job passed.

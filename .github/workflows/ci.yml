@@ -30,6 +30,12 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      # The runner's CPU model, in the worker tests' format (tests/support/hardware.py): D-106 floors are calibrated
+      # on CI runners whose hardware varies under the pinned image (open issue, BUG-029).
+      - name: Runner CPU
+        run: |
+          cpu=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
+          echo "RUNNER_CPU cpu=\"$cpu\" logical_cpus=$(nproc)"
       - run: ./mvnw -B verify
 
   settlement-worker:
