@@ -27,6 +27,7 @@ $PrometheusImage = "prom/prometheus:v3.13.7"
 $AllTests = @("*_test.yml")
 $A = "alerts_test.yml"
 $S = "slo_alerts_test.yml"
+$R = "slo_resets_test.yml"
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 
 # Old and New are literal text; \n stands for a line break (the rule files use LF).
@@ -65,11 +66,21 @@ $Mutations = @(
     (M "M28" "slo:error_ratio:rate5m (SLO-1)" "or vector(0) removed" "rules/slo.yml" 'status=~"5.."}[5m])) or vector(0))' 'status=~"5.."}[5m])))' @("slo_test.yml") 'slo:error_ratio:rate5m{slo=\"write_availability\"}", time: 1h'),
     (M "M29" "slo:error_ratio:rate5m (SLO-2)" "good bucket le=""0.25"" becomes le=""0.1""" "rules/slo.yml" 'status=~"2..", le="0.25"}[5m]' 'status=~"2..", le="0.1"}[5m]' @("slo_test.yml") 'slo:error_ratio:rate5m{slo=\"write_latency\"}'),
     (M "M30" "slo:error_ratio:rate5m (SLO-3)" "good bucket le=""30.0"" becomes le=""30""" "rules/slo.yml" 'seconds_bucket{le="30.0"}[5m]' 'seconds_bucket{le="30"}[5m]' @("slo_test.yml") 'slo:error_ratio:rate5m{slo=\"settlement_timeliness\"}'),
-    (M "M31" "slo:burn_rate:rate5m" "divides by the objective, not 1 - objective" "rules/slo.yml" 'expr: slo:error_ratio:rate5m / on (slo) (1 - slo:objective:ratio)' 'expr: slo:error_ratio:rate5m / on (slo) slo:objective:ratio' @("slo_test.yml") 'slo:burn_rate:rate5m{slo=\"write_availability\"}'),
-    (M "M32" "slo:error_budget_remaining:ratio7d" "budget remaining = burn rate (1 - dropped)" "rules/slo.yml" 'expr: 1 - slo:burn_rate:rate7d' 'expr: slo:burn_rate:rate7d' @("slo_7d_test.yml") 'slo:error_budget_remaining:ratio7d'),
+    (M "M31" "slo:burn_rate:rate5m" "divides by the objective, not 1 - objective" "rules/slo.yml" 'clamp_min(slo:error_ratio:rate5m / on (slo) (1 - slo:objective:ratio), 0)' 'clamp_min(slo:error_ratio:rate5m / on (slo) slo:objective:ratio, 0)' @("slo_test.yml") 'slo:burn_rate:rate5m{slo=\"write_availability\"}'),
+    (M "M32" "slo:error_budget_remaining:ratio7d" "budget remaining = burn rate (1 - dropped)" "rules/slo.yml" 'clamp_max(1 - slo:burn_rate:rate7d, 1)' 'clamp_max(slo:burn_rate:rate7d, 1)' @("slo_7d_test.yml") 'slo:error_budget_remaining:ratio7d'),
     (M "M33" "ReconciliationStale" "a fresh worker's wait counted from 1970, not its process start" "rules/alerts.yml" '\n              or on (instance, job) process_start_time_seconds' '' @($A) "a restarted worker before its first run doesn't fire"),
     (M "M34" "BalanceInvalidationFailingWorker" "20-invalidation minimum removed" "rules/alerts.yml" '\n          and sum by (instance, job) (increase(settlement_balance_invalidations_total[5m])) >= 20' '' @($A) "7 of 7 invalidations failing doesn't fire"),
-    (M "M35" "BalanceInvalidationFailingApi" "20-invalidation minimum removed" "rules/alerts.yml" '\n          and sum by (instance, job) (increase(ledger_balance_cache_invalidation_total[5m])) >= 20' '' @($A) "7 of 7 invalidations failing doesn't fire")
+    (M "M35" "BalanceInvalidationFailingApi" "20-invalidation minimum removed" "rules/alerts.yml" '\n          and sum by (instance, job) (increase(ledger_balance_cache_invalidation_total[5m])) >= 20' '' @($A) "7 of 7 invalidations failing doesn't fire"),
+    (M "M36" "slo:error_ratio:rate5m (write_latency)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'status=~"2.."}[5m])),\n            0, 1' 'status=~"2.."}[5m])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate5m", slo="write_latency"} -'),
+    (M "M37" "slo:error_ratio:rate30m (write_latency)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'status=~"2.."}[30m])),\n            0, 1' 'status=~"2.."}[30m])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate30m", slo="write_latency"} -'),
+    (M "M38" "slo:error_ratio:rate1h (write_latency)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'status=~"2.."}[1h])),\n            0, 1' 'status=~"2.."}[1h])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate1h", slo="write_latency"} -'),
+    (M "M39" "slo:error_ratio:rate6h (write_latency)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'status=~"2.."}[6h])),\n            0, 1' 'status=~"2.."}[6h])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate6h", slo="write_latency"} -'),
+    (M "M40" "slo:error_ratio:rate7d (write_latency)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'status=~"2.."}[7d])),\n            0, 1' 'status=~"2.."}[7d])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate7d", slo="write_latency"} -'),
+    (M "M41" "slo:error_ratio:rate5m (settlement_timeliness)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'sum(rate(settlement_authorize_to_terminal_seconds_count[5m])),\n            0, 1' 'sum(rate(settlement_authorize_to_terminal_seconds_count[5m])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate5m", slo="settlement_timeliness"} -'),
+    (M "M42" "slo:error_ratio:rate30m (settlement_timeliness)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'sum(rate(settlement_authorize_to_terminal_seconds_count[30m])),\n            0, 1' 'sum(rate(settlement_authorize_to_terminal_seconds_count[30m])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate30m", slo="settlement_timeliness"} -'),
+    (M "M43" "slo:error_ratio:rate1h (settlement_timeliness)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'sum(rate(settlement_authorize_to_terminal_seconds_count[1h])),\n            0, 1' 'sum(rate(settlement_authorize_to_terminal_seconds_count[1h])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate1h", slo="settlement_timeliness"} -'),
+    (M "M44" "slo:error_ratio:rate6h (settlement_timeliness)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'sum(rate(settlement_authorize_to_terminal_seconds_count[6h])),\n            0, 1' 'sum(rate(settlement_authorize_to_terminal_seconds_count[6h])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate6h", slo="settlement_timeliness"} -'),
+    (M "M45" "slo:error_ratio:rate7d (settlement_timeliness)" "lower clamp removed (0 becomes -Inf)" "rules/slo.yml" 'sum(rate(settlement_authorize_to_terminal_seconds_count[7d])),\n            0, 1' 'sum(rate(settlement_authorize_to_terminal_seconds_count[7d])),\n            -Inf, 1' @($R) 'slo:error_ratio:rate7d", slo="settlement_timeliness"} -')
 )
 
 function Count-Occurrences([string] $text, [string] $needle) {
