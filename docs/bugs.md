@@ -48,6 +48,7 @@
 | BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 5433db4 (PR #113) |
 | BUG-030 | 2026-12-21 20:49 | M6 | slo:error_ratio:rate7d{slo="write_latency"} is negative (−0.444) after ledger-api restarts hide a counter reset | none (component: infra/prometheus rules, D-170) | fixed | c1f7d65 (PR #114) |
 | BUG-031 | 2026-12-22 09:41 | M6 | The reconciler skips its own tick when its previous lease hasn't quite expired, so LedgerDrift can miss alerts.md's 75 s bound | D-171 detection bound for LedgerDrift (component: settlement-worker reconciliation lease, D-144) | fixed | 2bb750b (PR #117) |
+| BUG-032 | 2026-12-22 14:59 | M6 | ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | open | — |
 
 ---
 
@@ -1601,3 +1602,29 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
   - **Green after:** on `2bb750b`: `pytest tests/unit` 507 passed; `test_reconcile_lease_redis.py`, `test_reconciliation_lock.py`, `test_startup_cleanup.py`, `test_reconcile_connection.py` 25 passed (the lease-paced proofs unchanged: `RECONCILE_LEASE window=2.5s completed=1 skipped=11`).
 - **Decision Log impact:** D-187 (amends D-144).
 - **Summary (one sentence):** With the lease TTL equal to the reconcile interval, the holder's next tick raced its own lease's expiry and sometimes skipped, doubling the gap between runs past LedgerDrift's documented bound; the TTL must now be at least 1 s below the interval or at least twice it (D-187), with Compose at 55 000.
+
+### BUG-032 — ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1)
+
+- **Found:** 2026-12-22 14:59 · M6 · during BUG-031's PR #117 (branch `m6/t14b-bug-031-lease-self-skip`)
+- **Status:** open
+- **Property / invariant touched:** P2 proof evidence (the D-067 tripwire for a serialized harness; per-test floor D-106, re-derived by BUG-029 to 2).
+- **Symptom:** The ledger-api job failed on the D-067 tripwire: round 1 saw 1 request reach the server before the first completed, against BUG-029's floor of 2.
+  ```
+  [ERROR]   ConcurrentIdempotentTransferTest.lambda$hundredIdenticalTransfersCreateOneTransaction$0:78->round:168 [round 1: requests that arrived at the server before the first completed (was 1)]
+  [ERROR] Tests run: 807, Failures: 1, Errors: 0, Skipped: 0
+  ```
+  The test's own report lines from the same run:
+  ```
+  CONCURRENCY real config processors=4 maxHeapMB=3926 hikari.maximumPoolSize=10 tomcat.maxThreads=200 tomcat.minSpareThreads=10 tomcat.keepAliveTimeout=60000 tomcat.maxKeepAliveRequests=100 rounds=1
+  CONCURRENCY real warmup serverArrivedBeforeFirstCompletion=7 requests=100 arrivalSpreadMs=58 connections=92 clientSentBeforeFirst=52 peakInFlight=92
+  CONCURRENCY real round=1 processors=4 serverArrivedBeforeFirstCompletion=1 requests=100 arrivalSpreadMs=65 reusedConnections=92/92 clientSentBeforeFirst=26 peakInFlight=28 transactions=1 distinctBodies=1 statuses={201=100}
+  ```
+- **How detected:** CI on PR #117, head c43f359. Run 51176848452, attempt 1, job `ledger-api` 158060990458, failed at 2026-12-22T21:43:53Z (14:43 Phoenix). Runner image ubuntu-24.04 version 20261129.29.1; `RUNNER_CPU cpu="Intel(R) Xeon(R) 6975P-C" logical_cpus=4`. The PR changes no ledger-api code: it touches the settlement-worker's config and tests, docker-compose.yml and docs. The settlement-worker and observability jobs in the same run passed.
+- **Reproduction:**
+  ```powershell
+  cd services\ledger-api; .\mvnw.cmd test "-Dtest=ConcurrentIdempotentTransferTest"
+  # CI: re-run job ledger-api of run 51176848452. Seen once, so far, at this floor.
+  ```
+- **Root cause:** not yet diagnosed. Observations from this run: the round's report line shows transactions=1, distinctBodies=1 and 100 × 201; the client had sent 26 requests before the first completed (clientSentBeforeFirst=26), peak in-flight 28, but 1 reached the server's arrival filter before the owner's request finished. The warm-up round saw 7.
+- **Fix:** not yet.
+- **Regression test:** not yet.
