@@ -47,6 +47,7 @@
 | BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
 | BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 5433db4 (PR #113) |
 | BUG-030 | 2026-12-21 20:49 | M6 | slo:error_ratio:rate7d{slo="write_latency"} is negative (−0.444) after ledger-api restarts hide a counter reset | none (component: infra/prometheus rules, D-170) | fixed | c1f7d65 (PR #114) |
+| BUG-031 | 2026-12-22 09:41 | M6 | The reconciler skips its own tick when its previous lease hasn't quite expired, so LedgerDrift can miss alerts.md's 75 s bound | D-171 detection bound for LedgerDrift (component: settlement-worker reconciliation lease, D-144) | open | — |
 
 ---
 
@@ -1562,3 +1563,33 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Summary (one sentence):** A restarted ledger-api whose counters were back at their old values by the first scrape hid their resets from rate() while the good bucket's reset was counted, so write_latency's error ratio went negative (−0.444 over 7 days, a 6 h burn rate of −100); every SLO error ratio is now clamped to [0, 1], burn rates to ≥ 0 and the budget to ≤ 1 (D-185), with the remaining approximation bounded and documented.
 - **Notes:**
   - 2026-12-21 20:54: after a second check-dashboard run (which recreates ledger-api through observability-smoke.ps1, another 5 payments), a burn-alert window is affected too. Instant queries at 2026-12-22T03:54:41Z: `slo:error_ratio:rate6h{slo="write_latency"}` -1, `slo:burn_rate:rate6h{slo="write_latency"}` -99.99999999999991 (SLOSlowBurn reads the 6h window), `slo:error_budget_remaining:ratio7d{slo="write_latency"}` 56.55555555555553. The 5m, 30m and 1h write_latency series were NaN (no write traffic in those windows). `min_over_time(slo:error_ratio:rate6h{slo="settlement_timeliness"}[7d])` was 0: no negative settlement_timeliness value seen in the retained 6h series. T12's screenshot (`docs/evidence/m6-dashboard.png`, from this run) shows these values in the SLO panel.
+
+### BUG-031 — The reconciler skips its own tick when its previous lease hasn't quite expired, so LedgerDrift can miss alerts.md's 75 s bound
+
+- **Found:** 2026-12-22 09:41 · M6 · Task T14 · branch `m6/t14-alert-drills`
+- **Status:** open
+- **Property / invariant touched:** none of invariants 1–7. D-171's documented worst-case detection bound for LedgerDrift (and, by the same arithmetic, OldestAuthorizedPaymentAge) in `docs/observability/alerts.md`; the reconciliation lease (D-144); reconciliation freshness (D-165).
+- **Symptom:** in T14's drift drill (second run), a drift of 1.00 on one account was in the database for 90 s and LedgerDrift never fired. The documented worst case is "60 + 5 + 5 + 5 = **75 s** plus one run's duration" (alerts.md, LedgerDrift row); the drill's limit was that plus the 10 s margin.
+  - Injection: 2026-12-22T16:40:19.023Z (Prometheus `time()`), `UPDATE accounts SET balance = balance + 1.00` as settlement_worker on account 18. The drill stopped waiting at its +90.0 s deadline and repaired it at 16:41:49.462Z (+90.4 s).
+  - The worker's reconciliation lines around it (Compose stack, one worker, `RECONCILE_INTERVAL_MS=60000`, `RECONCILE_LOCK_TTL_MS=60000`):
+    ```
+    2026-12-22T16:36:12.135522Z reconciliation_completed run_id 3 duration_ms 2
+    2026-12-22T16:37:12.131290Z reconciliation_skipped   run_id 4 lease_ttl_ms 60000
+    2026-12-22T16:38:12.134522Z reconciliation_completed run_id 5 drifted_accounts 1 duration_ms 6   <- the first drill run's drift
+    2026-12-22T16:39:12.143226Z reconciliation_completed run_id 6 duration_ms 10
+    2026-12-22T16:40:12.141040Z reconciliation_completed run_id 7 duration_ms 1
+    2026-12-22T16:41:12.138530Z reconciliation_skipped   run_id 8 lease_ttl_ms 60000
+    ```
+    The tick after the injection (run 8) was skipped, so the next run was due at about 16:42:12, 113 s after the injection, after the repair.
+  - The first drill run passed only by timing: injection 16:36:59.624Z, 12.5 s before the skipped tick 4; run 5 detected it and LedgerDrift's first firing sample was +76.2 s, inside 85 s.
+  - Over this worker's life so far: `ledger_reconciliation_runs_total` ok 6, skipped 2, drift 1 (9 ticks, 2 skipped). `max_over_time(ledger:reconciliation_age:seconds[30m])` was 119.68 s against `ledger:reconciliation_freshness_bound:seconds` 120 (2 × max(lease TTL, interval)).
+- **How detected:** drill. `scripts\drill-alert.ps1 -Scenario drift` (T14, uncommitted), second run on the wiped Compose stack (images built at 1e2d28e390f0): `FAIL LedgerDrift fired: not firing within its bound + margin`.
+- **Reproduction:**
+  ```powershell
+  # On the Compose stack with one settlement-worker (Redis up), after a few minutes:
+  docker compose logs --no-log-prefix settlement-worker | Select-String '"event": "reconciliation_(completed|skipped)"'
+  (Invoke-RestMethod "http://127.0.0.1:9090/api/v1/query?query=ledger_reconciliation_runs_total").data.result | ForEach-Object { "$($_.metric.result) $($_.value[1])" }
+  ```
+- **Root cause:** not yet diagnosed. What the code and logs show so far: `Reconciler.run_forever` runs `run_one()` and then sleeps `reconcile_interval_ms`; `run_one()` first takes the lease with `SET … NX PX RECONCILE_LOCK_TTL_MS` (D-144: never released, held → skip). With the TTL equal to the interval, the next attempt comes only the run's duration plus loop overhead after the previous lease's expiry, and run 4's skip is logged 59.996 s after run 3's completion line. Which clocks decide it (asyncio's monotonic sleep against Redis's PX expiry, in Docker Desktop's VM) isn't established yet. alerts.md's bound assumes a completed run every interval; ReconciliationStale's 3 × max(TTL, interval) and the freshness bound's 2 × allow for a skipped tick, LedgerDrift's and OldestAuthorizedPaymentAge's detection bounds don't.
+- **Fix:** not yet.
+- **Regression test:** not yet.
