@@ -51,16 +51,6 @@ $Series = @(
 )
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
-function Get-GrafanaPassword {
-    if (Test-Path "Env:GRAFANA_ADMIN_PASSWORD") { Log "Grafana admin password from environment"; return $env:GRAFANA_ADMIN_PASSWORD }
-    $envFile = Join-Path $Root ".env"
-    if (-not (Test-Path $envFile)) { throw "set GRAFANA_ADMIN_PASSWORD in the environment or create .env" }
-    $match = Select-String -Path $envFile -Pattern "^GRAFANA_ADMIN_PASSWORD=(.+)$" | Select-Object -First 1
-    if ($null -eq $match) { throw "GRAFANA_ADMIN_PASSWORD is missing from .env" }
-    Log "Grafana admin password from .env"
-    return $match.Matches[0].Groups[1].Value
-}
-
 # Instant query; returns the result vector (empty array when nothing matches).
 function Query([string] $promql) {
     $r = Invoke-RestMethod -TimeoutSec 15 ($Prometheus + "/api/v1/query?query=" + [uri]::EscapeDataString($promql))

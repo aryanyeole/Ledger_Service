@@ -1,5 +1,7 @@
-# Helpers shared by scripts\exporter-smoke.ps1 and scripts\observability-smoke.ps1 (dot-sourced; set $SmokeName first).
-# Nothing here prints a secret: API keys stay in memory and only their SHA-256 reaches Compose.
+# Helpers shared by scripts\exporter-smoke.ps1, scripts\observability-smoke.ps1, scripts\rules-check.ps1 and
+# scripts\check-dashboard.ps1 (dot-sourced; set $SmokeName first).
+# Nothing here prints a secret: API keys and the Grafana admin password stay in memory; only an API key's SHA-256
+# reaches Compose.
 
 $script:checks = New-Object System.Collections.Generic.List[object]
 
@@ -81,6 +83,43 @@ function Invoke-PromQuery([string] $base, [string] $promql) {
     $r = Invoke-RestMethod -TimeoutSec 15 ($base + "/api/v1/query?query=" + [uri]::EscapeDataString($promql))
     if ($r.status -ne "success") { throw "query failed: $promql" }
     return @($r.data.result)
+}
+
+# POST /api/v1/parse_query: the expression's syntax tree (rules-check and check-dashboard walk it for metric names).
+function Get-Tree([string] $promql, [string] $base = $Prometheus) {
+    $r = Invoke-RestMethod -TimeoutSec 15 -Method Post -Uri ($base + "/api/v1/parse_query") -Body @{ query = $promql }
+    if ($r.status -ne "success") { throw "parse_query failed: $promql" }
+    return $r.data
+}
+
+# Every selector name in a parse_query tree.
+function Get-SelectorNames($node) {
+    $names = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($node)
+    while ($stack.Count -gt 0) {
+        $n = $stack.Pop()
+        if ($null -eq $n) { continue }
+        if ($n -is [System.Array]) { foreach ($x in $n) { $stack.Push($x) }; continue }
+        if ($n -isnot [System.Management.Automation.PSCustomObject]) { continue }
+        if (($n.type -eq "vectorSelector" -or $n.type -eq "matrixSelector") -and $n.name) { $names.Add([string] $n.name) }
+        foreach ($p in $n.PSObject.Properties) { $stack.Push($p.Value) }
+    }
+    return @($names | Sort-Object -Unique)
+}
+
+# The metadata family a sample name belongs to (/api/v1/metadata lists families, not _total/_bucket/... samples).
+function Get-FamilyName([string] $name) { return ($name -replace "_(total|bucket|count|sum|created)$", "") }
+
+# GRAFANA_ADMIN_PASSWORD from the environment, else from .env at the repository root. Never printed.
+function Get-GrafanaPassword {
+    if (Test-Path "Env:GRAFANA_ADMIN_PASSWORD") { Log "Grafana admin password from environment"; return $env:GRAFANA_ADMIN_PASSWORD }
+    $envFile = Join-Path (Split-Path -Parent $PSScriptRoot) ".env"
+    if (-not (Test-Path $envFile)) { throw "set GRAFANA_ADMIN_PASSWORD in the environment or create .env" }
+    $match = Select-String -Path $envFile -Pattern "^GRAFANA_ADMIN_PASSWORD=(.+)$" | Select-Object -First 1
+    if ($null -eq $match) { throw "GRAFANA_ADMIN_PASSWORD is missing from .env" }
+    Log "Grafana admin password from .env"
+    return $match.Matches[0].Groups[1].Value
 }
 
 # A per-partition result as a hashtable partition -> long.

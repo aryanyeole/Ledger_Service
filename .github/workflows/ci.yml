@@ -82,6 +82,7 @@ jobs:
   observability:
     name: observability
     # D-169: config and rule checks plus the promtool rule tests, through the pinned Prometheus image (D-168).
+    # D-184: the Ledger overview dashboard's static checks (standard-library Python; the runner's python3).
     runs-on: ubuntu-24.04
     # Provisional: about 1 min locally (slo_alerts_test.yml's 6 h windows take most of it); D-134's method once runs exist.
     timeout-minutes: 10
@@ -94,3 +95,5 @@ jobs:
           promtool check config prometheus.yml;
           promtool check rules rules/*.yml;
           cd tests; promtool test rules *_test.yml'
+      - name: dashboard static checks
+        run: python3 scripts/check_dashboard_static.py

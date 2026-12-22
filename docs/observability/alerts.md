@@ -9,6 +9,9 @@ Every alert has promtool cases where it fires and where it must not (`infra/prom
 `observability`). Each alert's key guard is shown red by `scripts\rules-mutations.ps1`. `scripts\rules-check.ps1`
 confirms against the running stack that every rule group loads cleanly and that every metric a rule names exists.
 
+The Ledger overview dashboard (`infra/grafana/dashboards/ledger-overview.json`, D-184) draws these recording rules beside the
+alerts. The Measured numbers taken from Prometheus are measured from the templates in `measurements.md`, not from a panel.
+
 ## Detection bound
 
 M6 publishes no detection time (D-015, D-171). It states each alert's worst case as a design property, in seconds
