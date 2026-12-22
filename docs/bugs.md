@@ -47,6 +47,8 @@
 | BUG-028 | 2026-12-21 12:23 | M6 | test_reconciliation_lock.py's Redis-stopped case fails when a worker's first Postgres connect, made during the outage, exceeds its 1 s bound | none (component: settlement-worker tests) | fixed | b7d3201 (PR #108) |
 | BUG-029 | 2026-12-21 17:12 | M6 | ConcurrentIdempotentTransferTest misses its server-overlap floor of 3 on CI (2) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 5433db4 (PR #113) |
 | BUG-030 | 2026-12-21 20:49 | M6 | slo:error_ratio:rate7d{slo="write_latency"} is negative (−0.444) after ledger-api restarts hide a counter reset | none (component: infra/prometheus rules, D-170) | fixed | c1f7d65 (PR #114) |
+| BUG-031 | 2026-12-22 09:41 | M6 | The reconciler skips its own tick when its previous lease hasn't quite expired, so LedgerDrift can miss alerts.md's 75 s bound | D-171 detection bound for LedgerDrift (component: settlement-worker reconciliation lease, D-144) | fixed | 2bb750b (PR #117) |
+| BUG-032 | 2026-12-22 14:59 | M6 | ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1) | P2 proof evidence, D-067, D-106 (component: ledger-api tests) | fixed | 4ef5dd8 (PR #118) |
 
 ---
 
@@ -1562,3 +1564,77 @@ Copy below the line for each new bug. IDs are sequential: `BUG-001`, `BUG-002`, 
 - **Summary (one sentence):** A restarted ledger-api whose counters were back at their old values by the first scrape hid their resets from rate() while the good bucket's reset was counted, so write_latency's error ratio went negative (−0.444 over 7 days, a 6 h burn rate of −100); every SLO error ratio is now clamped to [0, 1], burn rates to ≥ 0 and the budget to ≤ 1 (D-185), with the remaining approximation bounded and documented.
 - **Notes:**
   - 2026-12-21 20:54: after a second check-dashboard run (which recreates ledger-api through observability-smoke.ps1, another 5 payments), a burn-alert window is affected too. Instant queries at 2026-12-22T03:54:41Z: `slo:error_ratio:rate6h{slo="write_latency"}` -1, `slo:burn_rate:rate6h{slo="write_latency"}` -99.99999999999991 (SLOSlowBurn reads the 6h window), `slo:error_budget_remaining:ratio7d{slo="write_latency"}` 56.55555555555553. The 5m, 30m and 1h write_latency series were NaN (no write traffic in those windows). `min_over_time(slo:error_ratio:rate6h{slo="settlement_timeliness"}[7d])` was 0: no negative settlement_timeliness value seen in the retained 6h series. T12's screenshot (`docs/evidence/m6-dashboard.png`, from this run) shows these values in the SLO panel.
+
+### BUG-031 — The reconciler skips its own tick when its previous lease hasn't quite expired, so LedgerDrift can miss alerts.md's 75 s bound
+
+- **Found:** 2026-12-22 09:41 · M6 · Task T14 · branch `m6/t14-alert-drills`
+- **Status:** fixed
+- **Property / invariant touched:** none of invariants 1–7. D-171's documented worst-case detection bound for LedgerDrift (and, by the same arithmetic, OldestAuthorizedPaymentAge) in `docs/observability/alerts.md`; the reconciliation lease (D-144); reconciliation freshness (D-165).
+- **Symptom:** in T14's drift drill (second run), a drift of 1.00 on one account was in the database for 90 s and LedgerDrift never fired. The documented worst case is "60 + 5 + 5 + 5 = **75 s** plus one run's duration" (alerts.md, LedgerDrift row); the drill's limit was that plus the 10 s margin.
+  - Injection: 2026-12-22T16:40:19.023Z (Prometheus `time()`), `UPDATE accounts SET balance = balance + 1.00` as settlement_worker on account 18. The drill stopped waiting at its +90.0 s deadline and repaired it at 16:41:49.462Z (+90.4 s).
+  - The worker's reconciliation lines around it (Compose stack, one worker, `RECONCILE_INTERVAL_MS=60000`, `RECONCILE_LOCK_TTL_MS=60000`):
+    ```
+    2026-12-22T16:36:12.135522Z reconciliation_completed run_id 3 duration_ms 2
+    2026-12-22T16:37:12.131290Z reconciliation_skipped   run_id 4 lease_ttl_ms 60000
+    2026-12-22T16:38:12.134522Z reconciliation_completed run_id 5 drifted_accounts 1 duration_ms 6   <- the first drill run's drift
+    2026-12-22T16:39:12.143226Z reconciliation_completed run_id 6 duration_ms 10
+    2026-12-22T16:40:12.141040Z reconciliation_completed run_id 7 duration_ms 1
+    2026-12-22T16:41:12.138530Z reconciliation_skipped   run_id 8 lease_ttl_ms 60000
+    ```
+    The tick after the injection (run 8) was skipped, so the next run was due at about 16:42:12, 113 s after the injection, after the repair.
+  - The first drill run passed only by timing: injection 16:36:59.624Z, 12.5 s before the skipped tick 4; run 5 detected it and LedgerDrift's first firing sample was +76.2 s, inside 85 s.
+  - Over this worker's life so far: `ledger_reconciliation_runs_total` ok 6, skipped 2, drift 1 (9 ticks, 2 skipped). `max_over_time(ledger:reconciliation_age:seconds[30m])` was 119.68 s against `ledger:reconciliation_freshness_bound:seconds` 120 (2 × max(lease TTL, interval)).
+- **How detected:** drill. `scripts\drill-alert.ps1 -Scenario drift` (T14, uncommitted), second run on the wiped Compose stack (images built at 1e2d28e390f0): `FAIL LedgerDrift fired: not firing within its bound + margin`.
+- **Reproduction:**
+  ```powershell
+  # On the Compose stack with one settlement-worker (Redis up), after a few minutes:
+  docker compose logs --no-log-prefix settlement-worker | Select-String '"event": "reconciliation_(completed|skipped)"'
+  (Invoke-RestMethod "http://127.0.0.1:9090/api/v1/query?query=ledger_reconciliation_runs_total").data.result | ForEach-Object { "$($_.metric.result) $($_.value[1])" }
+  ```
+- **Root cause:** with `RECONCILE_LOCK_TTL_MS` equal to `RECONCILE_INTERVAL_MS` (D-144's default, and Compose's 60 000), the holder's next attempt reaches Redis at about the moment its own lease expires. `run_one()` takes the lease (`SET … NX PX ttl`) and runs for a few ms; `run_forever` then sleeps one interval, so the next SET comes one interval plus the run plus loop overhead after the previous one, against a lease that lives exactly one interval on Redis's clock. Any early wake-up, or any disagreement between the worker's sleep clock and Redis's expiry clock larger than that run plus overhead, makes the holder find its own lease still held and skip the tick (run 4 arrived about 4 ms early). The gap between completed runs then doubles to two intervals, while alerts.md's LedgerDrift and OldestAuthorizedPaymentAge bounds assume one; ReconciliationStale (3 × max(TTL, interval)) and the freshness rule (2 ×) already allowed for it.
+  - **Unconfirmed:** which clocks disagree. Redis expires keys on its wall clock and asyncio sleeps on the monotonic clock, which could diverge in Docker Desktop's VM, whose wall clock is synced with the host's; this wasn't measured. The fix doesn't depend on it: the margin is 250 times the 4 ms seen.
+- **Why it wasn't caught earlier:** the lock proofs (`test_reconciliation_lock.py`, `test_reconcile_lease_redis.py`) run a 3 s lease against a 200 ms interval, the lease-paced setup, where skipping until the lease expires is the designed behaviour and their spacing tolerance (±300 ms) absorbs a tick either side. The unit tests use a stub lease or a fake Redis without expiry. Nothing ran the TTL = interval configuration for many ticks against a bound that assumes one run per interval until T14's drift drill.
+- **Fix:** D-187 (amends D-144). While the lease is active, `RECONCILE_LOCK_TTL_MS` must be every-tick (≤ `RECONCILE_INTERVAL_MS` − 1000 ms, `LEASE_MARGIN_MS`), where the holder's next attempt always comes after its own lease expired, or lease-paced (≥ 2 × the interval), where the lease sets the pace; in between, `config_invalid` naming both values, exit 2, alongside D-144's floor. The default becomes interval × 11 // 12; Compose sets 55 000 against 60 000. alerts.md gains each range's cadence (lease-paced: TTL + interval + 15 s plus the run); the Compose bounds are unchanged.
+  - **Commits:** `6c03b99` (this entry, opened before the fix), `2bb750b` (config, Compose, tests, alerts.md, design doc, D-187), `9a6f6c0` (root cause) and this entry's update.
+  - **Compose check:** the worker rebuilt at `9a6f6c068e65` (`worker_started`: lease on, ttl 55000, 21:22:25Z). From its first completed run, 21:23:25.537Z, to 21:38:25.590Z: 16 completed runs in a row (run_id 2–17), 0 skipped, consecutive completions 59.997–60.010 s apart. Its run_id 1 (21:22:25.503Z) was skipped on the replaced container's lease: that container, still on TTL 60 000, last completed a run at 21:21:55.109Z (Prometheus `ledger_reconciliation_last_completed_timestamp_seconds`), so its lease lived until about 21:22:55. Another worker's live lease is a designed skip. The replaced container's own history shows one more self-skip just before: completions at 21:19:55.112Z and then 21:21:55.109Z.
+- **Regression test:** `tests/unit/test_reconcile_lease.py::test_the_holder_runs_every_tick_in_the_every_tick_range[default]`: the real `run_forever` against a fake Redis whose PX expiry runs on its own clock, each tick arriving 4 ms before one interval has passed on it; with the default TTL every one of 3 ticks must run. `test_config.py::test_the_lock_ttl_is_every_tick_or_lease_paced_and_refused_between` (59000 and 120000 accepted; 59001, 60000 and 119999 refused, naming both values) and `test_a_lock_ttl_equal_to_the_interval_exits_2` (subprocess: exit 2, one `config_invalid`). `test_the_lease_sets_the_pace_in_the_lease_paced_range` keeps the designed skips at TTL = 2 × interval.
+  - **Red before:** the new tests on main's `config.py` (1e2d28e): 3 failed, 2 passed. `[default]`: `AssertionError: (60000, ['reconciliation_completed', 'reconciliation_skipped', 'reconciliation_completed'])`; the range test: `Failed: DID NOT RAISE ConfigError`; the subprocess test: `assert 1 == 2`, the worker past config and stopped at `db_unavailable`. `[compose]` (an explicit 55000) and the lease-paced case pass on main, as expected.
+  - **Green after:** on `2bb750b`: `pytest tests/unit` 507 passed; `test_reconcile_lease_redis.py`, `test_reconciliation_lock.py`, `test_startup_cleanup.py`, `test_reconcile_connection.py` 25 passed (the lease-paced proofs unchanged: `RECONCILE_LEASE window=2.5s completed=1 skipped=11`).
+- **Decision Log impact:** D-187 (amends D-144).
+- **Summary (one sentence):** With the lease TTL equal to the reconcile interval, the holder's next tick raced its own lease's expiry and sometimes skipped, doubling the gap between runs past LedgerDrift's documented bound; the TTL must now be at least 1 s below the interval or at least twice it (D-187), with Compose at 55 000.
+
+### BUG-032 — ConcurrentIdempotentTransferTest misses its re-derived server-overlap floor of 2 on CI (1)
+
+- **Found:** 2026-12-22 14:59 · M6 · during BUG-031's PR #117 (branch `m6/t14b-bug-031-lease-self-skip`)
+- **Status:** fixed
+- **Property / invariant touched:** P2 proof evidence (the D-067 tripwire for a serialized harness; per-test floor D-106, re-derived by BUG-029 to 2).
+- **Symptom:** The ledger-api job failed on the D-067 tripwire: round 1 saw 1 request reach the server before the first completed, against BUG-029's floor of 2.
+  ```
+  [ERROR]   ConcurrentIdempotentTransferTest.lambda$hundredIdenticalTransfersCreateOneTransaction$0:78->round:168 [round 1: requests that arrived at the server before the first completed (was 1)]
+  [ERROR] Tests run: 807, Failures: 1, Errors: 0, Skipped: 0
+  ```
+  The test's own report lines from the same run:
+  ```
+  CONCURRENCY real config processors=4 maxHeapMB=3926 hikari.maximumPoolSize=10 tomcat.maxThreads=200 tomcat.minSpareThreads=10 tomcat.keepAliveTimeout=60000 tomcat.maxKeepAliveRequests=100 rounds=1
+  CONCURRENCY real warmup serverArrivedBeforeFirstCompletion=7 requests=100 arrivalSpreadMs=58 connections=92 clientSentBeforeFirst=52 peakInFlight=92
+  CONCURRENCY real round=1 processors=4 serverArrivedBeforeFirstCompletion=1 requests=100 arrivalSpreadMs=65 reusedConnections=92/92 clientSentBeforeFirst=26 peakInFlight=28 transactions=1 distinctBodies=1 statuses={201=100}
+  ```
+- **How detected:** CI on PR #117, head c43f359. Run 51176848452, attempt 1, job `ledger-api` 158060990458, failed at 2026-12-22T21:43:53Z (14:43 Phoenix). Runner image ubuntu-24.04 version 20261129.29.1; `RUNNER_CPU cpu="Intel(R) Xeon(R) 6975P-C" logical_cpus=4`. The PR changes no ledger-api code: it touches the settlement-worker's config and tests, docker-compose.yml and docs. The settlement-worker and observability jobs in the same run passed.
+- **Reproduction:**
+  ```powershell
+  cd services\ledger-api; .\mvnw.cmd test "-Dtest=ConcurrentIdempotentTransferTest"
+  # CI: re-run job ledger-api of run 51176848452. Seen once, so far, at this floor.
+  ```
+- **Root cause:** D-106's floor, 0.6 × a test's CI minimum with a minimum of 2, isn't a lower bound on shared 4-CPU runners. How many of the 100 requests reach the server's arrival filter before the owner finishes is a timing tail, and this run sat at its bottom. It isn't a harness or code defect: every correctness assertion held. BUG-029 had already lowered this test's floor to 2, the smallest D-106 allows. An observation of 1 leaves the rule no floor: max(2, ⌊0.6 × 1⌋) is still 2, and a floor of 1 is vacuous, because the owner counts itself and a serialized harness also scores 1. Observations from this run: the round's report line shows transactions=1, distinctBodies=1 and 100 × 201; the client had sent 26 requests before the first completed (clientSentBeforeFirst=26), peak in-flight 28, but 1 reached the server's arrival filter before the owner's request finished. The warm-up round saw 7.
+- **Why it wasn't caught earlier:** the transfer proof's retained CI history (n = 263, BUG-029) had a minimum of 2. Each floor holds only until a run goes lower, as BUG-005 (a floor taken from another test), BUG-014 and BUG-029 (per-test floors) showed in turn.
+- **Fix:** D-188 (amends D-067 and D-106). The server overlap of the six tests that fire through `ConcurrentRequestHarness.fire` (ConcurrentIdempotentTransferTest, OppositeTransfersNoDeadlockTest, ConcurrentIdempotentPaymentTest, PaymentAuthorizeLockOrderTest, RedisOutageTest and IdempotencyFastPathTest) is report-only: printed every run, never asserted. Their `MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION` constants and `UNCALIBRATED_SERVER_OVERLAP_FLOOR` are removed. The gate against a serialized harness is the D-017 control `CheckThenInsertIdempotencyTest`, which uses the same `fire()` path (`fire(Supplier)` delegates to `fire(List)`) and the same server limits (the same `@SpringBootTest` properties and `ServerArrivals.Configuration`, with no Tomcat or Hikari overrides). Its D-133 barrier gives n = 1, and fails, when two requests are never in the handler at once. The open issue on deterministic overlap (D-141's hook plus `pg_blocking_pids`) now covers all four proofs.
+  - **Commits:** `a0f9370` (this entry, opened before the fix; cherry-picked from `40129e9` on `m6/t14b-bug-031-lease-self-skip`), `4ef5dd8` (the six tests, the harness, the control's comments, `scripts\serialized-harness-check.ps1`, D-188, the open issue, the interview gate) and this entry's update.
+- **Regression test:** `scripts\serialized-harness-check.ps1` (D-183). It works on a temporary copy of `services\ledger-api` (with `infra\postgres\init`), and the working tree is never written. It is not in CI: in CI the control itself is the gate.
+  - **Red before:** run #271 above: `requests that arrived at the server before the first completed (was 1)` against a floor of 2.
+  - **Green after** (`4ef5dd8`, local i5-1240P, processors=16): 22 checks, 0 failed.
+    - **baseline:** every selected test passes.
+    - **serialized** (`return send(httpRequest);` inside `synchronized (ConcurrentRequestHarness.class)`): the control's round fails with `[round 1: harness produced no overlap (new TRANSFER transactions = 1)]` (`CONCURRENCY control round=1 … serverArrivedBeforeFirstCompletion=1 … transactions=1 distinctBodies=2`). BUG-013's regression test, which doesn't go through `fire()`, passes. The six proofs pass and each prints overlap 1.
+    - **latch-1** (`new CountDownLatch(2)` → `(1)`): BUG-013's regression test fails, `expected: 2 but was: 1` (`transactions=1`).
+    - **Full ledger-api suite** on `4ef5dd8`: `Tests run: 807, Failures: 0, Errors: 0, Skipped: 0`, BUILD SUCCESS.
+- **Decision Log impact:** D-188 (amends D-067 and D-106).
+- **Summary (one sentence):** ConcurrentIdempotentTransferTest saw 1 request at the server before the first completed on CI, below a floor D-106 can't lower without making it vacuous; the six harness proofs' server overlap is now report-only, and the D-133 control, which fails whenever the harness is serialized, is the gate (D-188).
