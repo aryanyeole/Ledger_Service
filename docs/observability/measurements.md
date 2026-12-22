@@ -16,8 +16,12 @@ and `scripts\check-dashboard.ps1` evaluates every template against the running s
 
 `rate(x[W])` at `t_end` is the average per-second rate over the phase. `histogram_quantile` of bucket rates gives the
 same quantile as it would from bucket increases, because each rate is the matching increase divided by the same W.
-A counter reset inside the phase (a process restart) is handled by `rate` and `increase`. A restart still loses
-whatever the process observed after its last scrape, so a phase with a restart is reported as such.
+A process restart inside the phase makes every figure approximate, and the phase is reported as such. The restart
+loses whatever the process observed after its last scrape. `rate()` also counts a reset only when a sample drops,
+so a counter that is back at its old value by the first scrape hides its reset, and each bucket of a histogram
+catches or misses its reset independently (D-185). A quantile from such a phase can come from buckets that no
+longer rise with `le`; Prometheus then returns the query with an info, "input to histogram_quantile needed to be
+fixed for monotonicity". Record any info returned with the raw result.
 
 Rules that apply to every row:
 
