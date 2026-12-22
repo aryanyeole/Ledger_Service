@@ -45,16 +45,6 @@ import dev.aryanyeole.ledgerapi.api.EdgeProbe;
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = EdgeProbe.API_KEYS_PROPERTY)
 class ConcurrentIdempotentTransferTest {
 
-	// D-106 tripwire floor = max(2, floor(0.6 x CI min)) over this test's own CI history, 4-processor
-	// ubuntu-24.04 runners. Re-derived after BUG-029 (a miss at 2 against the earlier floor of 3, which
-	// came from n = 65, minimum 6, PR #37): n = 263, every retained run attempt with a server-overlap
-	// line, 212 runs from run 38637012761 (2026-10-14) to run 50935080516 (2026-12-22). Minimum 2 (run
-	// 50930443788 attempt 1, BUG-029), next lowest 3 (run 47987938334 attempt 1) and 4 (run
-	// 45086690584 attempt 1), so 2. The per-attempt history is
-	// docs/evidence/bug-029-transfer-overlap-history.txt. A miss is logged as a bug and the floor
-	// re-derived from the full history.
-	private static final int MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION = 2;
-
 	@LocalServerPort
 	int port;
 
@@ -160,12 +150,9 @@ class ConcurrentIdempotentTransferTest {
 
 		assertTotals(a, "990.0000", context);
 		assertTotals(b, "10.0000", context);
-		// Tripwire for a serialized harness, not the overlap claim (D-067, BUG-003): on CI the
-		// negative control's n > 1 is the primary overlap evidence. Client metrics: report-only.
-		assertThat(server.arrivedBeforeFirstCompletion())
-			.as("%s: requests that arrived at the server before the first completed (was %d)", context,
-					server.arrivedBeforeFirstCompletion())
-			.isGreaterThanOrEqualTo(MIN_SERVER_ARRIVED_BEFORE_FIRST_COMPLETION);
+		// Server overlap is report-only (D-188): printed in the round line above, never asserted. The gate
+		// against a serialized harness is negativecontrols/CheckThenInsertIdempotencyTest (D-133), in the
+		// same suite run; a single proof run alone carries no overlap evidence. Client metrics: report-only.
 	}
 
 	private void assertTotals(long accountId, String expected, String context) throws Exception {

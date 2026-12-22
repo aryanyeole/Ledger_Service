@@ -49,6 +49,10 @@ import dev.aryanyeole.ledgerapi.api.EdgeProbe;
 // commits outside the effect's transaction. D-133: the naive controller holds the first request
 // to find the key absent until a second has too, so n > 1 shows requests are concurrently in the
 // server; it no longer depends on them landing inside the naive race window (BUG-013).
+// D-188: this control is the only gate against a serialized harness for every proof that fires
+// through ConcurrentRequestHarness (their server overlap is report-only), so it must run in the
+// same suite run as they do; scripts\serialized-harness-check.ps1 shows it red when fire() is
+// serialized.
 @Import({ TestcontainersConfiguration.class, ServerArrivals.Configuration.class, NaiveTransferController.class })
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = EdgeProbe.API_KEYS_PROPERTY)
 class CheckThenInsertIdempotencyTest {
@@ -168,7 +172,7 @@ class CheckThenInsertIdempotencyTest {
 		String context = "round " + round;
 		assertThat(statuses).as("%s: status counts", context)
 			.containsExactly(Map.entry(201, (long) ConcurrentRequestHarness.THREADS));
-		// On CI this control's n > 1 (below) is the primary overlap evidence (D-067, BUG-003): with
+		// This control's n > 1 (below) is the gate against a serialized harness (D-067, BUG-003, D-188): with
 		// D-133's barrier it shows two requests were in the handler at once. The server and client
 		// overlap metrics are report-only here.
 		assertThat(n).as("%s: harness produced no overlap (new TRANSFER transactions = %d)", context, n)
