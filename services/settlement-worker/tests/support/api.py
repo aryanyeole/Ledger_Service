@@ -64,6 +64,28 @@ class ApiClient:
             raise ApiError(f"GET payment {payment_id} -> {status}: {body}")
         return body["status"]
 
+    def authorize_with_headers(
+        self, customer: int, merchant: int, amount: str, *, correlation_id: str | None = None
+    ) -> tuple[int, dict[str, str], dict | str]:
+        """POST /v1/payments: (status, response headers with lower-case names, body), without raising on an HTTP
+        error status. For reading the X-Correlation-Id the API echoes or generates (D-056, D-172)."""
+        headers = {
+            "Content-Type": "application/json",
+            "X-Api-Key": self._api_key,
+            "Idempotency-Key": f"worker-{uuid.uuid4()}",
+        }
+        if correlation_id is not None:
+            headers["X-Correlation-Id"] = correlation_id
+        body = {"customer_account_id": customer, "merchant_account_id": merchant, "amount": amount}
+        request = urllib.request.Request(
+            self._base_url + "/v1/payments", data=json.dumps(body).encode(), headers=headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return response.status, _lower(response.headers), json.loads(response.read())
+        except urllib.error.HTTPError as ex:
+            return ex.code, _lower(ex.headers), ex.read().decode(errors="replace")
+
     def _post(self, path: str, body: dict, *, keyed: bool = True, correlation_id: str | None = None) -> dict:
         status, body_out = self.try_post(path, body, keyed=keyed, correlation_id=correlation_id)
         if status >= 400:

@@ -16,6 +16,7 @@ import pytest
 
 from support import stack
 from support.api import ApiClient
+from support.worker_process import GIT_SHA
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,11 @@ def e2e(tmp_path_factory) -> E2EStack:
     log_dir = tmp_path_factory.mktemp("e2e")
     with stack.postgres() as database, stack.kafka() as broker:
         stack.migrate(database, jar)
-        with stack.ledger_api(database, jar, log_dir, relay_bootstrap=broker.bootstrap_servers) as api:
+        # GIT_SHA set explicitly, never inherited from the caller (D-172, as D-159 does for the worker), so the
+        # jar's lines carry a version the tests know.
+        with stack.ledger_api(
+            database, jar, log_dir, relay_bootstrap=broker.bootstrap_servers, env={"GIT_SHA": GIT_SHA}
+        ) as api:
             # The relay owns the topic (D-080): it creates it before its first batch.
             assert _wait_for_topic(broker.bootstrap_servers, stack.TOPIC) == {0, 1, 2}
             yield E2EStack(database, broker, api, stack.AppDb(database), stack.WorkerDb(database), log_dir)
