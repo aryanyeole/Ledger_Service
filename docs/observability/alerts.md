@@ -72,6 +72,36 @@ Notes:
   failed. The worker's failed series is created on its first failure, which `increase()` doesn't count, so a
   worker whose first failures start the series fires from its 21st failure.
 
+## SLOs across restarts
+
+The SLO rules (`slo.yml`) compute each error ratio from counter rates. Prometheus counts a counter reset only when a
+sample drops, so a restart can hide one (D-185, BUG-030):
+
+- **A hidden reset.** A restarted process whose counter is back at its previous value by the first scrape (5 s)
+  looks like a counter that never reset. `rate()` loses that series' previous value.
+- **Count and bucket separately.** A histogram's count and its good bucket (`le="0.25"` for SLO-2, `le="30.0"` for
+  SLO-3) miss or catch their resets independently:
+  - **Count's reset missed, bucket's caught:** bad events (count − good) are undercounted, and the unclamped error
+    ratio can go negative. BUG-030 saw −0.444 over 7 days and a 6 h burn rate of −100 on the dev stack.
+  - **Bucket's reset missed, count's caught:** bad events are overcounted by the old process's good count. The ratio
+    stays in [0, 1] (a bucket's increase is never negative), but it reads high.
+- **The bound.** Either error is at most the requests the restarted instance served before its first scrape. At a
+  steady rate that moves a 5 m burn rate by about 1.7 (5 s of 300 s, against a 1% budget), less over the longer
+  windows. Neither burn alert can cross its threshold on that alone: `slo_resets_test.yml` shows both directions at
+  60 requests a minute with every output in range and no burn alert.
+- **Burst-only traffic** (the dev stack: a smoke's few requests, then nothing) has no steady rate to bound the error
+  against. After a restart a burn alert can fire when nothing was slow (a missed bucket reset) or stay quiet when
+  something was (a missed count reset). The hidden reset has destroyed the information, so no rule over these
+  samples can tell.
+- **The clamps.** Every error ratio is clamped to [0, 1], every burn rate to ≥ 0 and the 7-day budget remaining to
+  ≤ 1, so the outputs are always possible but approximate after a restart. Only the lower clamps on SLO-2 and SLO-3
+  can be reached; the others stay as guards.
+
+The exact fix is Prometheus's start-timestamp zero ingestion (`created-timestamp-zero-ingestion`, experimental in
+3.13.7), which writes a 0 at each series' start time so that `rate()` sees every reset. It isn't enabled, because it
+doesn't reach ledger-api's histograms today: client_java 1.7.0 writes `created_timestamp` over protobuf only for
+counters (open issue in PROGRESS).
+
 ## Clocks
 
 Staleness alerts compare an app's wall clock with Prometheus's `time()`:
