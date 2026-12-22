@@ -1,0 +1,40 @@
+{
+  "data": {
+    "alerts": [
+      {
+        "activeAt": "2026-12-22T17:01:25.846726402Z",
+        "annotations": {
+          "description": "Prometheus can't scrape kafka-exporter:9308, so settlement lag is invisible and SettlementLagNotDraining can't fire (D-166).",
+          "summary": "kafka-exporter is down"
+        },
+        "labels": {
+          "alertname": "KafkaExporterDown",
+          "instance": "kafka-exporter:9308",
+          "job": "kafka-exporter",
+          "severity": "warning"
+        },
+        "state": "firing",
+        "value": "0e+00"
+      },
+      {
+        "activeAt": "2026-12-22T17:02:35.846726402Z",
+        "annotations": {
+          "description": "The oldest unpublished ledger.payments.v1 row is over 60 s old; a healthy relay batch holds a row at most 45 s (chaos #3, D-164).",
+          "summary": "the outbox relay isn't publishing"
+        },
+        "labels": {
+          "alertname": "OutboxBacklogOld",
+          "application": "ledger-api",
+          "instance": "ledger-api:8081",
+          "job": "ledger-api",
+          "owned": "true",
+          "severity": "critical",
+          "topic": "ledger.payments.v1"
+        },
+        "state": "firing",
+        "value": "6.4670393e+01"
+      }
+    ]
+  },
+  "status": "success"
+}

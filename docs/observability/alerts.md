@@ -119,3 +119,6 @@ Drills (T14) therefore keep every timestamp on Prometheus's clock (D-171):
 
 Host timestamps aren't used, and neither is `activeAt`, which marks when pending began, not firing. M8 measures
 detection time; M6 doesn't publish one.
+
+The drill procedure, the expected and allowed sets and each drill's results are in
+[drills-m6.md](drills-m6.md) (D-186).

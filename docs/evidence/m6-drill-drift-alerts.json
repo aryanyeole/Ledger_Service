@@ -1,0 +1,22 @@
+{
+  "data": {
+    "alerts": [
+      {
+        "activeAt": "2026-12-22T16:38:15.846726402Z",
+        "annotations": {
+          "description": "The last reconciliation run on settlement-worker:8000 found drift (an account's balance, the global entries sum or ESCROW against AUTHORIZED payments). Drift alerts at its first non-zero value (D-170).",
+          "summary": "the ledger has drifted"
+        },
+        "labels": {
+          "alertname": "LedgerDrift",
+          "instance": "settlement-worker:8000",
+          "job": "settlement-worker",
+          "severity": "critical"
+        },
+        "state": "firing",
+        "value": "1e+00"
+      }
+    ]
+  },
+  "status": "success"
+}

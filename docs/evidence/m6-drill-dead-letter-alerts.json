@@ -1,0 +1,23 @@
+{
+  "data": {
+    "alerts": [
+      {
+        "activeAt": "2026-12-22T16:52:35.846726402Z",
+        "annotations": {
+          "description": "settlement-worker:8000 dead-lettered a InvalidEvent record to ledger.payments.dlq.v1; its payment stays AUTHORIZED until it is replayed (D-111, D-125).",
+          "summary": "a record was dead-lettered"
+        },
+        "labels": {
+          "alertname": "DeadLetterProduced",
+          "error_class": "InvalidEvent",
+          "instance": "settlement-worker:8000",
+          "job": "settlement-worker",
+          "severity": "critical"
+        },
+        "state": "firing",
+        "value": "1e+00"
+      }
+    ]
+  },
+  "status": "success"
+}
