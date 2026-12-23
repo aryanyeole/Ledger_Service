@@ -1,0 +1,258 @@
+{
+    "t_start":  1797988377.451,
+    "t_end":  1797988558.566,
+    "t_start_utc":  "2026-12-23T01:12:57.451Z",
+    "t_end_utc":  "2026-12-23T01:15:58.566Z",
+    "W_seconds":  181,
+    "exact":  {
+                  "reads":  {
+                                "bypass":  {
+                                               "diff":  0,
+                                               "series":  [
+                                                              {
+                                                                  "instance":  "ledger-api:8081",
+                                                                  "before":  {
+                                                                                 "ts":  1797988372.908,
+                                                                                 "value":  0
+                                                                             },
+                                                                  "after":  {
+                                                                                "ts":  1797988562.884,
+                                                                                "value":  0
+                                                                            },
+                                                                  "diff":  0
+                                                              }
+                                                          ]
+                                           },
+                                "hit":  {
+                                            "diff":  77985,
+                                            "series":  [
+                                                           {
+                                                               "instance":  "ledger-api:8081",
+                                                               "before":  {
+                                                                              "ts":  1797988372.908,
+                                                                              "value":  0
+                                                                          },
+                                                               "after":  {
+                                                                             "ts":  1797988562.884,
+                                                                             "value":  77985
+                                                                         },
+                                                               "diff":  77985
+                                                           }
+                                                       ]
+                                        },
+                                "mismatch":  {
+                                                 "diff":  0,
+                                                 "series":  [
+                                                                {
+                                                                    "instance":  "ledger-api:8081",
+                                                                    "before":  {
+                                                                                   "ts":  1797988372.908,
+                                                                                   "value":  0
+                                                                               },
+                                                                    "after":  {
+                                                                                  "ts":  1797988562.884,
+                                                                                  "value":  0
+                                                                              },
+                                                                    "diff":  0
+                                                                }
+                                                            ]
+                                             },
+                                "miss":  {
+                                             "diff":  78057,
+                                             "series":  [
+                                                            {
+                                                                "instance":  "ledger-api:8081",
+                                                                "before":  {
+                                                                               "ts":  1797988372.908,
+                                                                               "value":  16
+                                                                           },
+                                                                "after":  {
+                                                                              "ts":  1797988562.884,
+                                                                              "value":  78073
+                                                                          },
+                                                                "diff":  78057
+                                                            }
+                                                        ]
+                                         },
+                                "unparseable":  {
+                                                    "diff":  0,
+                                                    "series":  [
+                                                                   {
+                                                                       "instance":  "ledger-api:8081",
+                                                                       "before":  {
+                                                                                      "ts":  1797988372.908,
+                                                                                      "value":  0
+                                                                                  },
+                                                                       "after":  {
+                                                                                     "ts":  1797988562.884,
+                                                                                     "value":  0
+                                                                                 },
+                                                                       "diff":  0
+                                                                   }
+                                                               ]
+                                                }
+                            },
+                  "populates":  {
+                                    "exists":  {
+                                                   "diff":  0,
+                                                   "series":  [
+                                                                  {
+                                                                      "instance":  "ledger-api:8081",
+                                                                      "before":  {
+                                                                                     "ts":  1797988372.908,
+                                                                                     "value":  0
+                                                                                 },
+                                                                      "after":  {
+                                                                                    "ts":  1797988562.884,
+                                                                                    "value":  0
+                                                                                },
+                                                                      "diff":  0
+                                                                  }
+                                                              ]
+                                               },
+                                    "skipped_short_life":  {
+                                                               "diff":  0,
+                                                               "series":  [
+                                                                              {
+                                                                                  "instance":  "ledger-api:8081",
+                                                                                  "before":  {
+                                                                                                 "ts":  1797988372.908,
+                                                                                                 "value":  0
+                                                                                             },
+                                                                                  "after":  {
+                                                                                                "ts":  1797988562.884,
+                                                                                                "value":  0
+                                                                                            },
+                                                                                  "diff":  0
+                                                                              }
+                                                                          ]
+                                                           },
+                                    "unavailable":  {
+                                                        "diff":  0,
+                                                        "series":  [
+                                                                       {
+                                                                           "instance":  "ledger-api:8081",
+                                                                           "before":  {
+                                                                                          "ts":  1797988372.908,
+                                                                                          "value":  0
+                                                                                      },
+                                                                           "after":  {
+                                                                                         "ts":  1797988562.884,
+                                                                                         "value":  0
+                                                                                     },
+                                                                           "diff":  0
+                                                                       }
+                                                                   ]
+                                                    },
+                                    "written":  {
+                                                    "diff":  78057,
+                                                    "series":  [
+                                                                   {
+                                                                       "instance":  "ledger-api:8081",
+                                                                       "before":  {
+                                                                                      "ts":  1797988372.908,
+                                                                                      "value":  16
+                                                                                  },
+                                                                       "after":  {
+                                                                                     "ts":  1797988562.884,
+                                                                                     "value":  78073
+                                                                                 },
+                                                                       "diff":  78057
+                                                                   }
+                                                               ]
+                                                }
+                                },
+                  "process_start":  {
+                                        "series":  1,
+                                        "values":  [
+                                                       {
+                                                           "instance":  "ledger-api:8081",
+                                                           "before":  {
+                                                                          "ts":  1797988372.908,
+                                                                          "value":  1797988349.206
+                                                                      },
+                                                           "after":  {
+                                                                         "ts":  1797988562.884,
+                                                                         "value":  1797988349.206
+                                                                     },
+                                                           "distinct_values":  [
+                                                                                   1797988349.206
+                                                                               ]
+                                                       }
+                                                   ]
+                                    }
+              },
+    "templates":  [
+                      {
+                          "name":  "idempotency_hits",
+                          "query":  "sum(increase(ledger_idempotency_cache_read_total{result=\"hit\"}[181s]))",
+                          "time":  1797988558.566,
+                          "result":  [
+                                         {
+                                             "metric":  {
+
+                                                        },
+                                             "value":  [
+                                                           1797988558.566,
+                                                           "78245.51918856299"
+                                                       ]
+                                         }
+                                     ],
+                          "infos":  {
+
+                                    },
+                          "warnings":  {
+
+                                       }
+                      },
+                      {
+                          "name":  "idempotency_other_results",
+                          "query":  "sum by (result) (increase(ledger_idempotency_cache_read_total{result=~\"miss|bypass|mismatch|unparseable\"}[181s]))",
+                          "time":  1797988558.566,
+                          "result":  [
+                                         {
+                                             "metric":  {
+                                                            "result":  "bypass"
+                                                        },
+                                             "value":  [
+                                                           1797988558.566,
+                                                           "0"
+                                                       ]
+                                         },
+                                         {
+                                             "metric":  {
+                                                            "result":  "mismatch"
+                                                        },
+                                             "value":  [
+                                                           1797988558.566,
+                                                           "0"
+                                                       ]
+                                         },
+                                         {
+                                             "metric":  {
+                                                            "result":  "miss"
+                                                        },
+                                             "value":  [
+                                                           1797988558.566,
+                                                           "78341.82144940742"
+                                                       ]
+                                         },
+                                         {
+                                             "metric":  {
+                                                            "result":  "unparseable"
+                                                        },
+                                             "value":  [
+                                                           1797988558.566,
+                                                           "0"
+                                                       ]
+                                         }
+                                     ],
+                          "infos":  {
+
+                                    },
+                          "warnings":  {
+
+                                       }
+                      }
+                  ]
+}
