@@ -1,5 +1,5 @@
-# Helpers shared by scripts\exporter-smoke.ps1, scripts\observability-smoke.ps1, scripts\rules-check.ps1 and
-# scripts\check-dashboard.ps1 (dot-sourced; set $SmokeName first).
+# Helpers shared by scripts\exporter-smoke.ps1, scripts\observability-smoke.ps1, scripts\rules-check.ps1,
+# scripts\check-dashboard.ps1 and scripts\drill-alert.ps1 (dot-sourced; set $SmokeName first).
 # Nothing here prints a secret: API keys and the Grafana admin password stay in memory; only an API key's SHA-256
 # reaches Compose.
 
@@ -150,4 +150,39 @@ function Write-Summary([string] $footer) {
     $failed = @($script:checks | Where-Object { $_.Result -ne "PASS" })
     Write-Host ("{0} checks, {1} failed{2}" -f $script:checks.Count, $failed.Count, $footer)
     return $(if ($failed.Count -eq 0 -and $script:checks.Count -gt 0) { 0 } else { 1 })
+}
+
+function Get-PngSize([string] $path) {
+    $b = [IO.File]::ReadAllBytes($path)
+    if ($b.Length -lt 24 -or $b[1] -ne 0x50 -or $b[2] -ne 0x4E -or $b[3] -ne 0x47) { return $null }
+    $w = ([int]$b[16] -shl 24) -bor ([int]$b[17] -shl 16) -bor ([int]$b[18] -shl 8) -bor [int]$b[19]
+    $h = ([int]$b[20] -shl 24) -bor ([int]$b[21] -shl 16) -bor ([int]$b[22] -shl 8) -bor [int]$b[23]
+    return [pscustomobject]@{ Width = $w; Height = $h; Bytes = $b.Length }
+}
+
+# The Ledger overview dashboard (D-184) as the anonymous Viewer, screenshotted by headless Edge (or Chrome) in kiosk mode
+# (T12's method; check-dashboard and drill-alert). $range is Grafana's time-range query, e.g. "from=now-15m&to=now" or
+# "from=<epoch ms>&to=<epoch ms>". Returns the PNG's size, or $null when no PNG was written.
+function Save-DashboardScreenshot([string] $path, [int] $width, [int] $height, [string] $range,
+        [string] $grafanaBase = "http://127.0.0.1:3000", [string] $uid = "ledger-overview") {
+    $browser = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+        "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $browser) { throw "no Edge or Chrome found for the screenshot" }
+    $out = if ([IO.Path]::IsPathRooted($path)) { [IO.Path]::GetFullPath($path) } else { [IO.Path]::GetFullPath((Join-Path (Get-Location) $path)) }
+    if (Test-Path $out) { Remove-Item $out }
+    New-Item -ItemType Directory -Force (Split-Path -Parent $out) | Out-Null  # Edge writes nothing into a missing folder
+    $profileDir = Join-Path ([IO.Path]::GetTempPath()) ("dashboard-shot-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory $profileDir | Out-Null
+    $url = "$grafanaBase/d/$uid/ledger-overview?orgId=1&kiosk&$range"
+    $browserArgs = @("--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
+        "--disable-extensions", ('"--user-data-dir=' + $profileDir + '"'), "--window-size=$width,$height",
+        "--virtual-time-budget=20000", ('"--screenshot=' + $out + '"'), ('"' + $url + '"'))
+    Log ("screenshot: {0} as the anonymous Viewer, {1}x{2}, {3}" -f (Split-Path -Leaf $browser), $width, $height, $url)
+    $proc = Start-Process -FilePath $browser -ArgumentList $browserArgs -PassThru -WindowStyle Hidden
+    if (-not $proc.WaitForExit(120000)) { Stop-Process -Id $proc.Id -Force; Log "the browser didn't exit within 120 s; stopped it" }
+    Start-Sleep -Seconds 2  # let its child processes release the profile folder
+    try { Remove-Item -Recurse -Force $profileDir } catch { Log ("temporary profile not removed: " + $profileDir) }
+    if (Test-Path $out) { return (Get-PngSize $out) }
+    return $null
 }

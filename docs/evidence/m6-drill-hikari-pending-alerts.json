@@ -1,0 +1,52 @@
+{
+  "data": {
+    "alerts": [
+      {
+        "activeAt": "2026-12-22T17:33:20.846726402Z",
+        "annotations": {
+          "description": "Pool HikariPool-1 on ledger-api:8081 has had threads waiting for a connection for 30 s; requests start failing at Hikari's 30 s connectionTimeout (chaos #2).",
+          "summary": "requests are waiting for a database connection"
+        },
+        "labels": {
+          "alertname": "HikariPendingConnections",
+          "application": "ledger-api",
+          "instance": "ledger-api:8081",
+          "job": "ledger-api",
+          "pool": "HikariPool-1",
+          "severity": "warning"
+        },
+        "state": "firing",
+        "value": "2.1e+01"
+      },
+      {
+        "activeAt": "2026-12-22T17:33:30.846726402Z",
+        "annotations": {
+          "description": "Burn rate above 8.4 over both 1 h and 5 m, about 5% of the 7-day budget in an hour (D-170).",
+          "summary": "SLO write_availability is burning its error budget fast"
+        },
+        "labels": {
+          "alertname": "SLOFastBurn",
+          "severity": "critical",
+          "slo": "write_availability"
+        },
+        "state": "firing",
+        "value": "8.540210163339436e+02"
+      },
+      {
+        "activeAt": "2026-12-22T17:33:30.846726402Z",
+        "annotations": {
+          "description": "Burn rate above 2.8 over both 6 h and 30 m, about 10% of the 7-day budget in 6 hours (D-170).",
+          "summary": "SLO write_availability is burning its error budget"
+        },
+        "labels": {
+          "alertname": "SLOSlowBurn",
+          "severity": "warning",
+          "slo": "write_availability"
+        },
+        "state": "firing",
+        "value": "8.540210163339436e+02"
+      }
+    ]
+  },
+  "status": "success"
+}
