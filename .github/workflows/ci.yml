@@ -42,13 +42,20 @@ jobs:
     name: settlement-worker
     # Pinned image (D-070): concurrency proofs are timing-sensitive; upgrades are explicit PRs.
     runs-on: ubuntu-24.04
-    # D-155 (M5 T16), D-134's method: ceil(max x 1.5) rounded up to a whole 5 min = ceil(10.43 x 1.5) = 16 -> 20,
-    # confirming M5 T9's provisional 20 (M4's value was 15, D-134). Job durations over n = 25 runs, every attempt of
-    # this job on PRs #78-#89 and on main 94017d0-3bac53f (all attempt 1, all success): min 7.47, median 8.93,
-    # max 10.43 min. Runs 45067368195, 45068861524, 45072396433, 45073511122, 45075309197, 45076203246, 45077751246,
-    # 45078575194, 45082899401, 45083676605, 45086690584, 45088173221, 45097582032, 45098626977, 45108082119,
-    # 45108984901, 45109258016, 45110310082, 47469668547, 47470637559, 47566563580, 47568369974, 47569350959,
-    # 47572223654, 47576686970. (The ledger-api job over the same runs: 2.75 / 3.12 / 3.77 min; its limit is unchanged.)
+    # D-189 (M6 closeout), D-155's method: ceil(max x 1.5) rounded up to a whole 5 min = ceil(13.02 x 1.5) = 20, so 20
+    # stands (M5's D-155 also gave 20, from a 10.43 min max). Job durations over n = 68 jobs, every attempt-1 success of
+    # this job on PRs #92-#120 and on main 58dfcf2-1a3be35: min 8.98, median 10.79, max 13.02 min.
+    # Runs 47730571093, 47731602880, 47733519815, 47886201395, 47891714517, 47894618535, 47904368017,
+    # 47906562314, 47915051703, 47920192419, 47926504173, 47958291688, 47960066920, 47963861648, 47968680070,
+    # 47970573810, 47971746702, 47976147566, 47977772730, 47980278112, 47981672433, 47987938334, 48680590397,
+    # 48684862083, 48686874527, 48692294922, 48693911505, 48699200402, 50564637798, 50566718491, 50572718828,
+    # 50575505437, 50867174812, 50869696581, 50871586480, 50874299591, 50880750511, 50883409430, 50885675489,
+    # 50888163940, 50889513793, 50892853402, 50899881417, 50902479085, 50912162120, 50916680110, 50930443788,
+    # 50932862312, 50935080516, 50959126668, 50960962961, 50962880471, 50972426592, 50974182372, 50976036911,
+    # 50977411300, 50980077250, 50987424232, 51104858653, 51176848452, 51187249222, 51190246066, 51195378885,
+    # 51199541204, 51202886585, 51207285651, 51217097376, 51221152337.
+    # (The ledger-api job over its 67 attempt-1 successes: these runs except 50930443788 and 51176848452, where it failed
+    # (BUG-029, BUG-032), plus 48691699706, cancelled after it passed: 2.93 / 3.73 / 4.48 min; its limit is unchanged.)
     timeout-minutes: 20
     defaults:
       run:
@@ -84,8 +91,9 @@ jobs:
     # D-169: config and rule checks plus the promtool rule tests, through the pinned Prometheus image (D-168).
     # D-184: the Ledger overview dashboard's static checks (standard-library Python; the runner's python3).
     runs-on: ubuntu-24.04
-    # Provisional: about 1 min locally (slo_alerts_test.yml's 6 h windows take most of it); D-134's method once runs exist.
-    timeout-minutes: 10
+    # D-189 (M6 closeout), D-155's method: ceil(0.90 x 1.5) = 2, rounded up to 5 (was a provisional 10). Over n = 22
+    # attempt-1 successes since PR #112, all in the settlement-worker job's run list above: min 0.53, median 0.71, max 0.90 min.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - name: promtool check config, check rules, test rules
