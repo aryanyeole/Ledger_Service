@@ -31,3 +31,28 @@ role's count.
 
 A judged read that gets no response (k6 status 0, e.g. `dial: i/o timeout` against this single-process stub) counts as
 `judged_incomplete`; against the real stack that makes a run invalid (§8.5), and it is rerun.
+
+# Idempotency replay self-test
+
+`idempotency_stub.py` (Python standard library only) serves the API surface `infra/k6/idempotency-replay.js` uses
+(accounts, keyed deposits and transfers, with stored responses returned unchanged on a replay): an instrument check for
+the replay comparison, never a result (D-174). Each mode runs the seed run, then a 15 s measure run, from the repo root:
+
+```powershell
+# exact: every replay identical -> replay_differs 0, k6 exit 0
+# differs: replays altered on four cadences (body every 7th, Content-Type every 11th, a Location header every 13th,
+# status 200 every 17th) -> each replay_differs_* counter counts, thresholds fail, k6 exit 99
+foreach ($m in @(@{ Mode = "exact"; Port = 18094 }, @{ Mode = "differs"; Port = 18095 })) {
+    $out = Join-Path $env:TEMP "t15-selftest-$($m.Mode)"; New-Item -ItemType Directory -Force $out | Out-Null
+    $env:MODE = $m.Mode; $stub = Start-Process python -ArgumentList "infra\k6\selftest\idempotency_stub.py",$m.Port -PassThru -NoNewWindow; Remove-Item Env:MODE
+    Start-Sleep -Seconds 1
+    $run = @("run", "--rm", "-v", "${PWD}\infra\k6:/scripts:ro", "-v", "${out}:/out", "-e", "API_KEY=stub-key", "-e", "BASE_URL=http://host.docker.internal:$($m.Port)", "-e", "VUS=2", "-e", "RUN_ID=selftest")
+    docker @($run + @("-e", "MODE=seed", "grafana/k6:2.3.0", "run", "--quiet", "/scripts/idempotency-replay.js")); "seed exit $LASTEXITCODE"
+    docker @($run + @("-e", "MODE=measure", "-e", "DURATION=15s", "grafana/k6:2.3.0", "run", "--quiet", "/scripts/idempotency-replay.js")); "$($m.Mode): k6 exit $LASTEXITCODE"
+    taskkill /F /T /PID $stub.Id
+}
+```
+
+The stub speaks HTTP/1.1 with keep-alive, so each VU keeps one connection through Docker Desktop's forwarding; over
+HTTP/1.0 every request opened a new connection and a few stalled (`dial: i/o timeout`, PR #87), failing the exact run
+on `no_response`.
