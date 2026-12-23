@@ -25,3 +25,8 @@ docs/load-tests/raw/m5/**/*.log
 docs/load-tests/raw/m5/**/*.jsonl
 docs/load-tests/raw/m5/**/*.err
 docs/load-tests/raw/m5/**/k6.txt
+# Idempotency hit-rate raw outputs (M6 T15, D-174): committed are k6-summary.json, prom.json, env.json,
+# validity.json and redis-info-*.txt; k6's output and the seed run's account ids stay out.
+docs/load-tests/raw/m6/**/*.log
+docs/load-tests/raw/m6/**/k6.txt
+docs/load-tests/raw/m6/**/accounts.json

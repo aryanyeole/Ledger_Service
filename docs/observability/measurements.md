@@ -2,7 +2,8 @@
 
 The three Measured-numbers rows in `docs/PROGRESS.md` that come from Prometheus are measured from the templates on
 this page, not read off a dashboard panel (D-184). M8 and T15 run each template as **one instant query over the load
-phase**. The Ledger overview dashboard (`infra/grafana/dashboards/ledger-overview.json`) draws the same templates with
+phase**; a ratio whose denominator comes from outside Prometheus publishes exact differences instead and reports the
+template beside them (rules below; D-174). The Ledger overview dashboard (`infra/grafana/dashboards/ledger-overview.json`) draws the same templates with
 `W = $__rate_interval`. `scripts\check_dashboard_static.py` fails if a panel's expression differs from its template,
 and `scripts\check-dashboard.ps1` evaluates every template against the running stack.
 
@@ -33,6 +34,10 @@ Rules that apply to every row:
 - **Extrapolation.** `increase()` extrapolates to the window's edges, so counts can come back fractional. Report them
   rounded to the nearest whole number.
 - **Instances.** Each template sums over instances, so it holds with more than one API instance or worker.
+- **Exact differences.** When a ratio's denominator comes from outside Prometheus (e.g. k6's count), use exact
+  differences of the scraped samples bracketing a restart-free phase: increase() extrapolates to the window's edges
+  and that error doesn't cancel against an exact denominator. Ratios built entirely from Prometheus series
+  (histogram quantiles) use the templates.
 
 ## Account lock-wait p99 @ 10x by operation
 
@@ -91,7 +96,11 @@ Measured row: "Idempotency cache hit rate under replay load".
 sent. Only replays can hit, and a fresh key can't, so dividing by all reads would make the figure move with the
 request mix rather than with the cache.
 
-- **Numerator, from Prometheus:**
+- **Numerator, from Prometheus, exact (D-174):** the difference of `ledger_idempotency_cache_read_total{result="hit"}`,
+  summed over instances, between the last scrape before `t_start` and the first scrape after `t_end`. First check
+  that `process_start_time_seconds{job="ledger-api"}` is the same at both scrapes: a restart inside the phase leaves
+  no exact difference, and the phase isn't published. The template below, run as one instant query at `t_end`, is
+  reported beside it. A gap above 2% between the two flags the run for investigation instead of publishing it.
 
   ```promql
   # template: idempotency_hits
@@ -100,13 +109,14 @@ request mix rather than with the cache.
 
 - **Denominator, from k6:** the number of replay requests k6 sent during the phase, taken from k6's end-of-test
   summary. The load script counts replays in its own counter, and the report names that counter.
-- **Reported with:** the miss, bypass and mismatch counts over the same phase. One Redis timeout bypasses Redis for
-  a whole wave of requests (D-137's 1 s bypass, D-150), so a low figure has to show whether it came from misses or from bypass
-  windows.
+- **Reported with:** the miss, bypass, mismatch and unparseable counts over the same phase, as exact differences
+  with this template beside them. One Redis timeout bypasses Redis for a whole wave of requests (D-137's 1 s bypass,
+  D-150), so a low figure has to show whether it came from misses or from bypass windows. Mismatch and unparseable
+  must be 0: either is a defect.
 
   ```promql
-  # template: idempotency_misses_bypasses_mismatches
-  sum by (result) (increase(ledger_idempotency_cache_read_total{result=~"miss|bypass|mismatch"}[W]))
+  # template: idempotency_other_results
+  sum by (result) (increase(ledger_idempotency_cache_read_total{result=~"miss|bypass|mismatch|unparseable"}[W]))
   ```
 
 The **Idempotency fast path** panel shows a different quantity: the read hit ratio, hits ÷ all reads

@@ -1,0 +1,56 @@
+{
+    "run":  "run-3",
+    "run_id":  "20261223011227-r3",
+    "valid":  true,
+    "publishable":  true,
+    "hit_rate":  1,
+    "hits_exact":  77985,
+    "hits_template":  78245.51918856299,
+    "gap":  0.0033406320261972194,
+    "reads_exact":  {
+                        "hit":  77985,
+                        "miss":  78057,
+                        "bypass":  0,
+                        "mismatch":  0,
+                        "unparseable":  0
+                    },
+    "reads_template":  {
+                           "hit":  78245.51918856299,
+                           "other":  {
+                                         "bypass":  0,
+                                         "mismatch":  0,
+                                         "miss":  78341.82144940742,
+                                         "unparseable":  0
+                                     }
+                       },
+    "populates_exact":  {
+                            "exists":  0,
+                            "skipped_short_life":  0,
+                            "unavailable":  0,
+                            "written":  78057
+                        },
+    "k6":  {
+               "fresh_keys_sent":  78057,
+               "replays_sent":  77985,
+               "replay_differs":  0,
+               "replay_differs_status":  0,
+               "replay_differs_body":  0,
+               "replay_differs_content_type":  0,
+               "replay_differs_location":  0,
+               "unexpected_status":  0,
+               "no_response":  0,
+               "http_reqs":  156042,
+               "http_req_rate":  866.96
+           },
+    "k6_exit":  0,
+    "reads_exact_total":  156042,
+    "requests_k6":  156042,
+    "restart_free":  true,
+    "redis_evicted_keys":  {
+                               "before":  0,
+                               "after":  0
+                           },
+    "flags":  [
+
+              ]
+}
